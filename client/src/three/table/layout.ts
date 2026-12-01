@@ -254,7 +254,9 @@ export function layoutFor(players: number, you: number, aspect: number, knights 
       supply: { road: [-330, 724], settlement: [-255, 724], city: [-170, 724] },
       awardsMine: [-300, 620],
       armyMine: [-226, 620],
-      meLabel: [0, 548],
+      // (your name at the left edge, beside the tray, its chips on a line under it: over the tray it hid what you give)
+      meLabel: [-352, 450],
+      meLabelStart: true,
       tray: [0, 450],
       marks: 'corner',
       wants: (i) => [(i - 2) * 44, 340],
@@ -272,7 +274,7 @@ export function layoutFor(players: number, you: number, aspect: number, knights 
       // the expansion, as one column of bands. At the top, the barbarians' voyage standing on end at the left, and
       // beside it everyone else as a list (name, then their cards), then the bank's fan and the progress decks
       // (lined up with the cards above them); the board; your three flip charts (the tray takes their place while
-      // it's out, with what you can ask for either side of it) with your name beside them; your hand, with the
+      // it's out, with what you can ask for beside it) with your name beside them; your hand, with the
       // dice at its end; your progress cards, points and awards; your pieces
       const V = raidSize(RAID_R)
       const vx = -362 + 12 + V.w / 2
@@ -302,7 +304,8 @@ export function layoutFor(players: number, you: number, aspect: number, knights 
         meLabelStart: true,
         tray: [0, charts],
         marks: 'corner',
-        wants: (i) => [(i < 4 ? -1 : 1) * (TRAY.w / 2 + 8 + 19 + (i % 2 ? 44 : 0)), charts + ((i % 4) < 2 ? -30 : 30)],
+        // (what you can ask for: all of it right of the tray, in the bank's order, as your name takes its left)
+        wants: (i) => [TRAY.w / 2 + 8 + 19 + (i % 4) * 44, charts + (i < 4 ? -30 : 30)],
         fan: [cols[0] - 32 - 24 - 83, bankZ + 55],
         deck: [cols[1], bankZ],
         dice: [300, handZ],

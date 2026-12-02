@@ -3,7 +3,7 @@
  * Four-player games, the network in one seat and Expert in the other three, the network's seat rotated over the
  * same board/dice seeds so every seat is played once. Games run across several Node processes.
  *
- *   npx tsx train/vs-expert.ts <net> [games=400] [seed=424242] [workers] [trade|notrade|guided:0.03]
+ *   npx tsx train/vs-expert.ts <net> [games=400] [seed=424242] [workers] [trade|notrade|guided:0.02]
  *
  * The network trades with the other players too (train/seat.ts); `notrade` has it turn every offer down.
  * `guided:m` seats Expert with the network looking over its shoulder: overruled when the network sees a move
@@ -44,7 +44,7 @@ function playGame(net: Net, seed: number, champPos: number, mode: string): numbe
   let s: GameState = newGame(seats, seed)
   const rnd = mulberry(seed * 131 + champPos * 2654435761)
   const m = memo(mode !== 'notrade')
-  const margin = mode.startsWith('guided') ? Number(mode.split(':')[1] ?? 0.03) : -1
+  const margin = mode.startsWith('guided') ? Number(mode.split(':')[1] ?? 0.02) : -1
   const mine = mulberry(seed * 977 + champPos)
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false

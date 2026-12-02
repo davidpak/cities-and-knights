@@ -21,7 +21,7 @@
  * The best network so far is always `best.net`. With LAB_URL and LAB_TOKEN set, each generation goes to the lab.
  *
  *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 4000 (each generation after)
- *   --eval 3200   --window 8   --explore 0.03   --margin 0.03   --points 0.5   --gens 1000   --workers (all cores)
+ *   --eval 3200   --window 8   --explore 0.03   --margin 0.02   --points 0.5   --gens 1000   --workers (all cores)
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -42,7 +42,7 @@ const GAMES = Number(flag('games', '4000'))
 const EVAL = Number(flag('eval', '3200'))
 const WINDOW = Number(flag('window', '8'))
 const EXPLORE = flag('explore', '0.03')
-const MARGIN = flag('margin', '0.03')
+const MARGIN = flag('margin', '0.02')
 const POINTS = flag('points', '0.5')
 const GENS = Number(flag('gens', '1000'))
 const WORKERS = flag('workers', String(availableParallelism()))
@@ -67,6 +67,7 @@ type Gen = {
   /** in its own training games: wins for each fair win (1 is level with the table it sat at) */
   atTable: number | null
   gamesPerSec: number
+  margin?: number
 }
 type State = { gens: Gen[]; /** the best's games against three Experts, over every time it was measured */ pool?: { w: number; n: number } }
 
@@ -173,6 +174,7 @@ async function main() {
       best,
       atTable: gen && played.netFair ? played.netWins / played.netFair : null,
       gamesPerSec: played.gamesPerSec,
+      margin: Number(MARGIN),
     })
     save(s)
     // (old games and networks no longer learned from: gone, but generation 0's stay)

@@ -20,6 +20,8 @@ export type Net = {
   b3: Float32Array
   /** more networks whose judgement is averaged with this one's (a path of several files joined by "+") */
   also?: Net[]
+  /** w2 turned on its side (by input), and the two layers' working space: made on first use */
+  work?: { w2t: Float32Array; a1: Float32Array; a2: Float64Array }
 }
 
 export function loadNet(path: string): Net {
@@ -51,10 +53,17 @@ export function loadNet(path: string): Net {
   return { inputs, h1, h2, w1, b1, w2, b2, w3, b3 }
 }
 
-/** the four logits (who wins: me, the next player, ...). x is dense but mostly zero; only non-zero inputs do work. */
+/** the four logits (who wins: me, the next player, ...). x is dense but mostly zero, and so is the first layer once
+ *  it has fired: only what is non-zero does work. (The sums run in the same order as the plain loops would, so the
+ *  values are the same to the last bit.) */
 export function forward(net: Net, x: Float32Array): Float32Array {
-  const { h1, h2, w1, b1, w2, b2, w3, b3 } = net
-  const a1 = new Float32Array(h1)
+  const { h1, h2, w1, b1, b2, w3, b3 } = net
+  if (!net.work) {
+    const w2t = new Float32Array(h1 * h2)
+    for (let j = 0; j < h2; j++) for (let i = 0; i < h1; i++) w2t[i * h2 + j] = net.w2[j * h1 + i]
+    net.work = { w2t, a1: new Float32Array(h1), a2: new Float64Array(h2) }
+  }
+  const { w2t, a1, a2 } = net.work
   a1.set(b1)
   for (let i = 0; i < x.length; i++) {
     const v = x[i]
@@ -62,19 +71,21 @@ export function forward(net: Net, x: Float32Array): Float32Array {
     const base = i * h1
     for (let j = 0; j < h1; j++) a1[j] += v * w1[base + j]
   }
-  for (let j = 0; j < h1; j++) if (a1[j] < 0) a1[j] = 0
-  const a2 = new Float32Array(h2)
-  for (let j = 0; j < h2; j++) {
-    const base = j * h1
-    let z = b2[j]
-    for (let i = 0; i < h1; i++) z += a1[i] * w2[base + i]
-    a2[j] = z < 0 ? 0 : z
+  for (let j = 0; j < h2; j++) a2[j] = b2[j]
+  for (let i = 0; i < h1; i++) {
+    const v = a1[i]
+    if (!(v > 0)) continue
+    const base = i * h2
+    for (let j = 0; j < h2; j++) a2[j] += v * w2t[base + j]
   }
   const out = new Float32Array(OUT)
   for (let k = 0; k < OUT; k++) {
     const base = k * h2
     let z = b3[k]
-    for (let i = 0; i < h2; i++) z += a2[i] * w3[base + i]
+    for (let i = 0; i < h2; i++) {
+      const v = Math.fround(a2[i])
+      if (v > 0) z += v * w3[base + i]
+    }
     out[k] = z
   }
   return out

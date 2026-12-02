@@ -193,13 +193,16 @@ card. A game is a few kilobytes.
   records, so when what the network sees changes, the games needn't be played again.
 
 `sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. The best one
-trained so far is kept in the repo as `train/best.net`: against three Experts it wins 35.3% of 3,200 games on boards
-set apart from the ones it was chosen and tuned on (`npx tsx train/vs-expert.ts train/best.net 3200 99000099 4
+trained so far is kept in the repo as `train/best.net`: against three Experts it wins 35.7% of 3,200 games on boards
+set apart from the ones it was chosen and tuned on (`npx tsx train/vs-expert.ts train/best.net 3200 111000111 4
 guided:0.01`). What moved it, in order: learning from final points as well as who won (level with Expert to 28%);
-the margin coming down from 0.03 to 0.02 once 57,000 games were behind it (to 31%); and a network twice as wide,
-512 a layer for 256, taught from nothing on the same games, with the margin at 0.01 (to 35%). A 256-wide network
-taught the same way stayed at 32%, and more generations at one setting moved little: ten in a row at 0.03 read 28
-to 30%, five at 0.02 read 30 to 32%. With
+the margin coming down from 0.03 to 0.02 once 57,000 games were behind it (to 31%); a network twice as wide, 512 a
+layer for 256, taught from nothing with the margin at 0.01 (to 35%); and that network taught on all 97,000 games
+on record and not just the newest 38,000 (to 36%, and clearly better at saying who wins games it hasn't seen).
+What did not: more generations at one setting (ten in a row at 0.03 read 28 to 30%, five at 0.02 read 30 to 32%,
+and by the end the learning step was handing back the network it was given), averaging the weights of several
+generations, and two networks' judgements averaged (taught on the same games, they make the same mistakes). So
+the league now teaches a new network from nothing each generation, on every game so far. With
 `LAB_URL` (the site's address) and `LAB_TOKEN` set, each generation also shows on the site's `/lab` page.
 
 Two things measured on the way, worth knowing: an Expert that never trades with the other players wins 14.5% against

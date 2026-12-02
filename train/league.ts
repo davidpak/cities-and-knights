@@ -9,19 +9,23 @@
  * went on to win (and a few moves made at random, to see what the others lead to). Every generation after that:
  *   1. play: the trained player sits in one to four seats, Expert in the rest; now and then the network's favourite
  *      move is tried even where it isn't sure, which is how it finds out whether it was right
- *   2. learn: the network trains on the newest games (a window of recent generations, and always generation 0's),
- *      each position turned and mirrored, for as long as it keeps getting better at games held back from it.
- *      It learns who won and, in equal part, each seat's share of the final points: a win is one bit a game, the
- *      points say how close everyone came, and with them it learns several times as much from the same games
+ *   2. learn: a new network is taught from nothing on every game so far, each position turned and mirrored, for
+ *      as long as it keeps getting better at games held back from it. (Carrying the last network on with the new
+ *      games added was tried first: after a while it found nothing to improve and handed back the network it was
+ *      given. And the games are what it is short of: the same network taught on 97,000 games beat one taught on
+ *      the newest 38,000, so none are thrown away.) It learns who won and, in equal part, each seat's share of the
+ *      final points: a win is one bit a game, the points say how close everyone came
  *   3. measure: one seat against three Experts, every seat over the same boards and dice, on boards never played
  *      before. A fair share is 25%.
  *   4. compare: the best so far plays the same boards. One reading is partly luck, and the best was picked for a
  *      good one, so it is never held to that: every reading it has had counts (`pool`). The newcomer is kept unless
  *      it is clearly worse than that, and becomes the best if it did better on these boards
  * The best network so far is always `best.net`. With LAB_URL and LAB_TOKEN set, each generation goes to the lab.
+ * A generation takes hours; what it has done is noted step by step (`g<n>.stage.json`), so one that was stopped
+ * part-way carries on from its last finished step.
  *
- *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 4000 (each generation after)
- *   --eval 3200   --window 8   --explore 0.03   --margin 0.01   --points 0.5   --hidden 512   --gens 1000   --workers (all cores)
+ *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 20000 (each generation after)
+ *   --eval 3200   --window 0 (learn from the last n generations; 0: all)   --explore 0.03   --margin 0.01   --points 0.5   --hidden 512   --gens 1000   --until (a step to stop after)   --workers (all cores)
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -38,15 +42,17 @@ function flag(name: string, fallback: string): string {
 }
 const dir = resolve(root, flag('dir', 'sim/runs/league'))
 const FIRST = Number(flag('first', '20000'))
-const GAMES = Number(flag('games', '4000'))
+const GAMES = Number(flag('games', '20000'))
 const EVAL = Number(flag('eval', '3200'))
-const WINDOW = Number(flag('window', '8'))
+const WINDOW = Number(flag('window', '0'))
 const EXPLORE = flag('explore', '0.03')
 const MARGIN = flag('margin', '0.01')
 const POINTS = flag('points', '0.5')
-/** the width of a network started from nothing (one carried on keeps its own) */
+/** the width of the network */
 const HIDDEN = flag('hidden', '512')
 const GENS = Number(flag('gens', '1000'))
+/** stop once this step of a generation is done (played, learned, m, ref): for running a generation in parts */
+const UNTIL = flag('until', '')
 const WORKERS = flag('workers', String(availableParallelism()))
 
 type Gen = {
@@ -128,26 +134,37 @@ async function main() {
     const data = file(`g${gen}.bin`)
     const cand = file(`g${gen}.net`)
     const latest = file('latest.net')
+    // (what this generation has done already, if it was stopped part-way)
+    const stagePath = file(`g${gen}.stage.json`)
+    const stage: Record<string, Record<string, number>> = existsSync(stagePath) ? JSON.parse(readFileSync(stagePath, 'utf8')) : {}
+    const step = (name: string, f: () => Record<string, number>) => {
+      if (!stage[name]) {
+        stage[name] = f()
+        writeFileSync(stagePath, JSON.stringify(stage))
+        if (name === UNTIL) process.exit(0)
+      }
+      return stage[name]
+    }
     // ---- 1. play
     const n = gen === 0 ? FIRST : GAMES
     await report(s, gen === 0 ? `Generation 0: ${n} games between Experts` : `Generation ${gen}: ${n} games, the trained player among Experts`, prev?.gamesPerSec ?? 0)
-    const played = tsx('games.ts', [data, String(n), String(1000003 * (gen + 1)), '--explore', EXPLORE, '--workers', WORKERS, '--keep', '40', ...(gen === 0 ? [] : ['--net', latest, '--seats', 'mix', '--guided', MARGIN])])
+    const played = step('played', () => tsx('games.ts', [data, String(n), String(1000003 * (gen + 1)), '--explore', EXPLORE, '--workers', WORKERS, '--keep', '40', ...(gen === 0 ? [] : ['--net', latest, '--seats', 'mix', '--guided', MARGIN])]))
     console.log(`gen ${gen}: ${played.games} games in ${played.secs.toFixed(0)}s (${played.gamesPerSec.toFixed(1)}/s), ${played.samples} positions${gen ? `, the trained player won ${played.netWins} where ${played.netFair.toFixed(0)} was its fair share` : ''}`)
     // ---- 2. learn (the newest file last: part of it is held back to test on)
     await report(s, `Generation ${gen}: learning`, played.gamesPerSec)
-    const from = Math.max(1, gen - WINDOW + 1)
+    const from = WINDOW > 0 ? Math.max(1, gen - WINDOW + 1) : 1
     const files = [file('g0.bin'), ...Array.from({ length: Math.max(0, gen - from + 1) }, (_, i) => file(`g${from + i}.bin`))].filter((f, i, a) => existsSync(f) && a.indexOf(f) === i)
-    const learned = learn(['--data', files.join(','), '--out', cand, '--points', POINTS, ...(gen === 0 ? ['--hidden', HIDDEN] : ['--from', latest, '--epochs', '3', '--lr', '0.0001'])])
-    console.log(`  learned from ${learned.samples} positions: loss on unseen games ${learned.holdoutBefore.toFixed(3)} -> ${learned.holdout.toFixed(3)}`)
+    const learned = step('learned', () => learn(['--data', files.join(','), '--out', cand, '--points', POINTS, '--hidden', HIDDEN]))
+    console.log(`  learned from ${learned.samples} positions in ${(learned.secs / 60).toFixed(0)} min: loss on unseen games ${learned.holdout.toFixed(3)}`)
     // ---- 3. measure, on boards kept for this generation alone
     await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)
     const boards = String(424242 + gen * 100003)
-    const m = tsx('vs-expert.ts', [cand, String(EVAL), boards, WORKERS, `guided:${MARGIN}`])
+    const m = step('m', () => tsx('vs-expert.ts', [cand, String(EVAL), boards, WORKERS, `guided:${MARGIN}`]))
     // ---- 4. compare with the best so far, on the same boards
     const top = s.gens.filter((g) => g.best).pop()
     let ref: Record<string, number> | null = null
     if (top) {
-      ref = tsx('vs-expert.ts', [file('best.net'), String(EVAL), boards, WORKERS, `guided:${MARGIN}`])
+      ref = step('ref', () => tsx('vs-expert.ts', [file('best.net'), String(EVAL), boards, WORKERS, `guided:${MARGIN}`]))
       const pool = (s.pool ??= { w: top.w, n: top.n })
       pool.w += ref.w
       pool.n += ref.n
@@ -179,8 +196,9 @@ async function main() {
       margin: Number(MARGIN),
     })
     save(s)
-    // (old games and networks no longer learned from: gone, but generation 0's stay)
-    const old = gen - WINDOW
+    rmSync(stagePath, { force: true })
+    // (with a window: old games and networks no longer learned from are gone, but generation 0's stay)
+    const old = WINDOW > 0 ? gen - WINDOW : 0
     if (old >= 1) {
       rmSync(file(`g${old}.bin`), { force: true })
       if (!s.gens[old].best) rmSync(file(`g${old}.net`), { force: true })

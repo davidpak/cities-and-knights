@@ -8,15 +8,18 @@
  *
  * With --guided m the network's seats are Expert with the network looking over its shoulder (train/seat.ts).
  *
+ * Beside it goes `<out>.games.jsonl.gz`: every game whole (shared/record.ts), a line each, to play back and study.
  * The file is a run of samples, each FEATURES bytes (the position, quantised), then the winner's seat counted from
  * the one who sees, then the number of players: what sim/src/bin/learn.rs reads.
  */
 import { fork } from 'node:child_process'
 import { appendFileSync, closeSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
+import { gzipSync } from 'node:zlib'
 import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { botAction, brain } from '../shared/bot.ts'
-import { apply, newGame, viewFor, type Action, type GameState } from '../shared/engine.ts'
+import { apply, viewFor, type Action, type GameState } from '../shared/engine.ts'
+import { closeRecord, dealt, seatOf, startRecord, type GameRecord } from '../shared/record.ts'
 import { legalMoves } from './agent.ts'
 import { encode, FEATURES, quantise } from './encode.ts'
 import { gameFromState } from './game.ts'
@@ -26,7 +29,7 @@ import { guidedMove, memo, seatMove } from './seat.ts'
 const PLAYERS = 4
 export const RECORD = FEATURES + 2
 
-function mulberry(seed: number): () => number {
+export function mulberry(seed: number): () => number {
   let a = seed >>> 0
   return () => {
     a = (a + 0x6d2b79f5) | 0
@@ -44,11 +47,31 @@ const CHOICES = new Set(['buildSettlement', 'buildRoad', 'buildCity', 'roll', 'd
 /** these are judged on the position before them (the dice and the stolen card are chance) */
 const BEFORE = new Set(['roll', 'steal'])
 
+/** the positions a move leaves to learn from, as the mover saw them: the one it chose (for a roll or a steal, the one
+ *  before: what follows is chance), and after a roll the table as the dice left it, where the turn's choices start */
+export function positions(before: GameState, p: number, a: Action, after: GameState): Uint8Array[] {
+  if (!CHOICES.has(a.type) || after.phase.kind === 'over') return []
+  const out: Uint8Array[] = []
+  for (const s of a.type === 'roll' ? [before, after] : [BEFORE.has(a.type) ? before : after]) {
+    encode(gameFromState(s), p, 0, X)
+    out.push(quantise(X))
+  }
+  return out
+}
+
+/** a sample of a game's positions (all of them would teach it that game, not the game); the odd moves all stay */
+export function thin<T extends { odd: boolean }>(taken: T[], keep: number, rnd: () => number): T[] {
+  const odd = taken.filter((t) => t.odd)
+  const rest = taken.filter((t) => !t.odd)
+  while (rest.length > keep) rest.splice(Math.floor(rnd() * rest.length), 1)
+  return [...odd, ...rest]
+}
+
 type Opts = { net: Net | null; seats: string; explore: number; keep: number; guided: number }
 type Taken = { x: Uint8Array; p: number; odd: boolean }
 
 /** one game: its samples, who won, and which seats the network held */
-function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; netSeats: number[] } {
+function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; netSeats: number[]; rec: GameRecord | null } {
   const rnd = mulberry(seed * 131 + 7)
   // which seats the network plays
   const netSeats: number[] = []
@@ -59,21 +82,23 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; ne
   }
   const memos = Array.from({ length: PLAYERS }, () => memo())
   const swap = { swapped: false }
-  let s: GameState = newGame(Array.from({ length: PLAYERS }, (_, i) => ({ id: `s${i}`, name: `s${i}` })), seed)
+  const rec = startRecord('base', seed, Array.from({ length: PLAYERS }, (_, i) => ({ name: `s${i}`, kind: 'expert/steady' })), 'league')
+  let s: GameState = dealt(rec)
+  for (const p of netSeats) rec.seats[seatOf(s, p)].kind = o.guided >= 0 ? `guided:${o.guided}` : 'network'
   const taken: Taken[] = []
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
     for (let p = 0; p < PLAYERS && !moved; p++) {
       const isNet = netSeats.includes(p)
       let a: Action | null
-      let odd = false
+      let odd = 0
       if (!isNet) a = botAction(viewFor(s, p), p, rnd, expert)
       else if (o.guided < 0) a = seatMove(o.net!, s, p, memos[p])
       else {
         // (now and then the network's favourite is tried even when it isn't sure: how it finds out whether it was right)
         const trying = rnd() < o.explore * 2
         a = guidedMove(o.net!, s, p, rnd, memos[p], trying ? 0 : o.guided, swap)
-        odd = trying && swap.swapped
+        odd = trying && swap.swapped ? 2 : 0
       }
       if (!a) continue
       // now and then, something else: any legal move (more often in the opening, where one choice weighs most)
@@ -83,35 +108,30 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; ne
           const b = legal[Math.floor(rnd() * legal.length)]
           if (b && JSON.stringify(b) !== JSON.stringify(a) && apply(s, p, b).ok) {
             a = b
-            odd = true
+            odd = 1
           }
         }
       }
       const r = apply(s, p, a)
       if (!r.ok && a.type === 'snatch') continue
-      if (!r.ok) return { samples: [], winner: -1, netSeats }
-      if (CHOICES.has(a.type) && r.state.phase.kind !== 'over') {
-        encode(gameFromState(BEFORE.has(a.type) ? s : r.state), p, 0, X)
-        taken.push({ x: quantise(X), p, odd })
-      }
+      if (!r.ok) return { samples: [], winner: -1, netSeats, rec: null }
+      rec.steps.push(odd ? [p, a, odd] : [p, a])
+      for (const x of positions(s, p, a, r.state)) taken.push({ x, p, odd: odd > 0 })
       s = r.state
       moved = true
     }
     if (!moved && s.snatch) {
       const r = apply(s, s.snatch.thief, { type: 'snatchEnd' })
       if (r.ok) {
+        rec.steps.push([s.snatch.thief, { type: 'snatchEnd' }])
         s = r.state
         moved = true
       }
     }
-    if (!moved) return { samples: [], winner: -1, netSeats }
+    if (!moved) return { samples: [], winner: -1, netSeats, rec: null }
   }
-  if (s.phase.kind !== 'over') return { samples: [], winner: -1, netSeats }
-  // a sample of the game's positions (all of them would teach it that game, not the game); the odd moves all stay
-  const odd = taken.filter((t) => t.odd)
-  const rest = taken.filter((t) => !t.odd)
-  while (rest.length > o.keep) rest.splice(Math.floor(rnd() * rest.length), 1)
-  return { samples: [...odd, ...rest], winner: s.phase.winner, netSeats }
+  if (s.phase.kind !== 'over') return { samples: [], winner: -1, netSeats, rec: null }
+  return { samples: thin(taken, o.keep, rnd), winner: s.phase.winner, netSeats, rec: closeRecord(rec, s) }
 }
 
 function flag(name: string, fallback: string): string {
@@ -121,12 +141,20 @@ function flag(name: string, fallback: string): string {
 
 const self = fileURLToPath(import.meta.url)
 
-if (process.argv[2] === '--worker') {
+const mine = /[\\/]games\.ts$/.test(process.argv[1] ?? '')
+if (mine && process.argv[2] === '--worker') {
   // worker: --worker <out> <seed> <start> <end> ...flags
   const [, , , out, seed, start, end] = process.argv
   const netPath = flag('net', '')
   const o: Opts = { net: netPath ? loadNet(netPath) : null, seats: flag('seats', '1'), explore: Number(flag('explore', '0.02')), keep: Number(flag('keep', '60')), guided: Number(flag('guided', '-1')) }
   const fd = openSync(out, 'w')
+  // (the games themselves, whole: a line each, packed a few hundred at a time)
+  const games = openSync(`${out}.games`, 'w')
+  let lines: string[] = []
+  const flush = () => {
+    if (lines.length) writeSync(games, gzipSync(lines.join('')))
+    lines = []
+  }
   const tally = { games: 0, unfinished: 0, samples: 0, netGames: 0, netWins: 0, netSeats: 0 }
   const rec = new Uint8Array(RECORD)
   for (let k = Number(start); k < Number(end); k++) {
@@ -143,6 +171,8 @@ if (process.argv[2] === '--worker') {
       writeSync(fd, rec)
     }
     tally.samples += g.samples.length
+    lines.push(JSON.stringify(g.rec) + '\n')
+    if (lines.length >= 200) flush()
     if (g.netSeats.length) {
       tally.netGames++
       tally.netSeats += g.netSeats.length
@@ -150,9 +180,11 @@ if (process.argv[2] === '--worker') {
     }
   }
   closeSync(fd)
+  flush()
+  closeSync(games)
   process.send!(tally)
   process.exit(0)
-} else if (process.argv[1]?.endsWith('games.ts')) {
+} else if (mine) {
   const out = process.argv[2]
   const games = Number(process.argv[3] ?? 1000)
   const seed = Number(process.argv[4] ?? 1)
@@ -182,10 +214,14 @@ if (process.argv[2] === '--worker') {
   }
   Promise.all(jobs)
     .then((ts) => {
+      const record = out.replace(/\.bin$/, '') + '.games.jsonl.gz'
       rmSync(out, { force: true })
+      rmSync(record, { force: true })
       for (const p of parts) {
         appendFileSync(out, readFileSync(p))
+        appendFileSync(record, readFileSync(`${p}.games`))
         rmSync(p)
+        rmSync(`${p}.games`)
       }
       const sum = (f: (t: Tally) => number) => ts.reduce((a, t) => a + f(t), 0)
       const secs = (Date.now() - t0) / 1000

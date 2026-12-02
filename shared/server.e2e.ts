@@ -6,6 +6,7 @@
  *  - garbage sent to the server is turned away, and the server carries on
  *  - the server is stopped mid-game and started again: everyone is back in the same game, at the same move
  *  - one player leaves mid-game: they hear nothing more from that room, and a bot plays on in their seat to the end
+ *  - both games are on file afterwards, and each plays back move by move to its own ending
  * Run: npx tsx shared/server.e2e.ts
  */
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -16,6 +17,7 @@ import { io, type Socket } from 'socket.io-client'
 import { botAction } from './bot.ts'
 import type { View } from './engine.ts'
 import type { Ack, ClientToServer, RoomInfo, ServerToClient } from './protocol.ts'
+import { replay, type GameRecord } from './record.ts'
 
 const PORT = 3000 + Math.floor(Math.random() * 900) + 100
 const URL = `http://localhost:${PORT}`
@@ -28,7 +30,7 @@ const check = (ok: unknown, what: string) => {
 
 let server: ChildProcess
 async function startServer() {
-  server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, BOT_PACE: '0.02' }, stdio: ['ignore', 'pipe', 'inherit'] })
+  server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, BOT_PACE: '0.02', LAB_TOKEN: 'e2e-token' }, stdio: ['ignore', 'pipe', 'inherit'] })
   await new Promise<void>((res, rej) => {
     const t = setTimeout(() => rej(new Error('server did not start')), 30_000)
     server.stdout!.on('data', (d: Buffer) => /listening/.test(String(d)) && (clearTimeout(t), res()))
@@ -158,6 +160,22 @@ a.s.emit('room:end')
 await until(() => a.room && !a.room.started, 'Alice back in the room')
 check(a.room!.seats.length === 2 && !a.room!.seats.some((s) => s.standIn), 'the stand-in goes with the game')
 check((await ask(b, 'room:join', code, 'Bob')).ok, 'Bob can come back for the next one')
+
+console.log('the games on file')
+{
+  const kept = (await (await fetch(`${URL}/api/games`, { headers: { Authorization: 'Bearer e2e-token' } })).json()) as { month: string; games: number }[]
+  check(kept.length === 1 && kept[0].games === 2, `both games were kept (${JSON.stringify(kept)})`)
+  check((await fetch(`${URL}/api/games`)).status === 401, 'not without the token')
+  const lines = (await (await fetch(`${URL}/api/games?month=${kept[0].month}`, { headers: { Authorization: 'Bearer e2e-token' } })).text()).trim().split('\n')
+  const recs = lines.map((l) => JSON.parse(l) as GameRecord)
+  for (const rec of recs) {
+    // (played back move by move: the same game, to the same ending; the second went through a restart and a stand-in)
+    const end = replay(rec)
+    check(end.phase.kind === 'over' && end.phase.winner === rec.winner, `a game of ${rec.steps.length} moves plays back to its winner`)
+  }
+  check(recs[0].seats.filter((s) => s.kind === 'human').length === 2 && recs[0].seats.some((s) => /\//.test(s.kind)), 'who sat where: two people and a bot')
+  check(recs[1].seats.some((s) => /^human, normal\/steady from move \d+$/.test(s.kind)), "the seat Bob left is marked as a bot's from that move")
+}
 
 a.s.close()
 b.s.close()

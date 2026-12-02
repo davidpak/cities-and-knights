@@ -169,6 +169,24 @@ fast simulator; it needs far more games.)
   boards never played before. 25% is level. With the network switched off the same seat reads 24.1% of 1,600 games,
   so the measure is fair.
 
+### Every game on record
+
+A game is kept whole as who sat down, the seed and every move in order (`shared/record.ts`). The engine is exact
+about chance, so playing a record back gives the whole table again at every step: the board, every hand, every
+card. A game is a few kilobytes.
+
+- **Games on the site** are kept as they end (and ones left part-way, if enough was played), a line each in
+  `DATA_DIR/games/<month>.jsonl`. `GET /api/games` with the lab's token lists the months;
+  `GET /api/games?month=2026-12` returns that month's games.
+- **Training games** are kept beside their positions (`g<N>.games.jsonl.gz`), with a mark on each move that was
+  tried to see what it leads to.
+- **`npx tsx train/moves.ts best.net g*.games.jsonl.gz`** asks the records which moves win: for each kind of move,
+  how often the player who made it went on to win, against what the network gave them just before it. It is also
+  how the network's own blind spots show: a kind of move that keeps beating its expectation is one it under-rates.
+  (The first run showed it under-rating a hand that can build; the network is now told what a player can afford.)
+- **`npx tsx train/encode-games.ts out.bin g*.games.jsonl.gz`** rebuilds the positions to learn from out of the
+  records, so when what the network sees changes, the games needn't be played again.
+
 `sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. With
 `LAB_URL` (the site's address) and `LAB_TOKEN` set, each generation also shows on the site's `/lab` page.
 

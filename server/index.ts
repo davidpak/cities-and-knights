@@ -14,16 +14,19 @@
  *  - Rooms are saved to disk as they change and loaded on start, so a restart or a redeploy loses nothing: people
  *    reconnect into their seats. (DATA_DIR sets where; on a host, point it at a persistent volume.)
  *  - A bad message, or a bug in a handler, is caught and logged; it never takes the server down.
+ *  - Every game is kept whole once it ends (shared/record.ts: who sat down, the seed, every move), a line in
+ *    DATA_DIR/games/<month>.jsonl, to study and to train the bots on. GET /api/games (the lab's token) reads them.
  *  - Seats of people who are gone are swept: in a lobby after a minute, a game nobody's at after an hour.
  */
 import express from 'express'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Server, type Socket } from 'socket.io'
 import { BOT_CAST, LEVELS, botAction, brain, type Brain, type Level } from '../shared/bot.ts'
 import { OFFER_MS, apply, newGame, viewFor, type Action, type GameState } from '../shared/engine.ts'
+import { closeRecord, startRecord, type GameRecord } from '../shared/record.ts'
 import { MAX_SEATS, NAME_MAX, type Ack, type ClientToServer, type RoomInfo, type Seat, type ServerToClient } from '../shared/protocol.ts'
 
 type Room = {
@@ -35,6 +38,9 @@ type Room = {
   /** which game this is in the room (1, 2, …): timers from an earlier one check it and stand down */
   gen: number
   brains: Record<string, Brain>
+  /** the game under way, as it will be kept: every move so far (and whose seat is whose, by id) */
+  record?: GameRecord
+  recordIds?: string[]
   emptySince?: number
   botTimer?: NodeJS.Timeout
 }
@@ -96,6 +102,44 @@ app.post('/api/lab', express.json({ limit: '4mb' }), (req, res) => {
     res.status(500).json({ error: 'could not save' })
   }
 })
+
+// ---------------------------------------------------------------- games kept whole
+// GET /api/games (the lab's token): the months kept, and how many games in each. With ?month=2026-12: that month's
+// games, a JSON line each (shared/record.ts).
+const GAMES = () => join(DATA, 'games')
+app.get('/api/games', (req, res) => {
+  const token = process.env.LAB_TOKEN
+  if (!token || req.headers.authorization !== `Bearer ${token}`) return void res.status(401).json({ error: 'not allowed' })
+  const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : null
+  try {
+    if (month) {
+      const f = join(GAMES(), `${month}.jsonl`)
+      return void (existsSync(f) ? res.type('text/plain').sendFile(f) : res.status(404).json({ error: 'no games that month' }))
+    }
+    const files = existsSync(GAMES()) ? readdirSync(GAMES()).filter((f) => f.endsWith('.jsonl')).sort() : []
+    res.json(files.map((f) => ({ month: f.replace('.jsonl', ''), bytes: statSync(join(GAMES(), f)).size, games: readFileSync(join(GAMES(), f), 'utf8').split('\n').filter(Boolean).length })))
+  } catch (e) {
+    log('games read failed', e)
+    res.status(500).json({ error: 'could not read' })
+  }
+})
+
+/** the room's game goes on file (finished, or left part-way with enough played to be worth keeping) */
+function keepRecord(r: Room) {
+  const rec = r.record
+  r.record = undefined
+  r.recordIds = undefined
+  if (!rec || !r.game || (r.game.phase.kind !== 'over' && rec.steps.length < 60)) return
+  try {
+    closeRecord(rec, r.game)
+    rec.at = new Date().toISOString()
+    if (process.env.RAILWAY_GIT_COMMIT_SHA) rec.build = process.env.RAILWAY_GIT_COMMIT_SHA.slice(0, 8)
+    mkdirSync(GAMES(), { recursive: true })
+    appendFileSync(join(GAMES(), `${rec.at.slice(0, 7)}.jsonl`), JSON.stringify(rec) + '\n')
+  } catch (e) {
+    log(`room ${r.code}: game not kept`, e)
+  }
+}
 
 app.get('/health', (_req, res) =>
   void res.json({ ok: true, rooms: rooms.size, games: [...rooms.values()].filter((r) => r.game).length, online: sockets.size }),
@@ -206,6 +250,8 @@ function settle(r: Room, p: number, a: Action): { ok: true } | { ok: false; erro
   }
   if (!res.ok) return res
   r.game = res.state
+  r.record?.steps.push([p, a])
+  if (r.game.phase.kind === 'over') keepRecord(r)
   send(r)
   if (a.type === 'snatch') armSnatch(r)
   return { ok: true }
@@ -292,6 +338,7 @@ const forget = (r: Room) => {
 
 function dropRoom(r: Room) {
   clearTimeout(r.botTimer)
+  keepRecord(r)
   forget(r)
   for (const [p, c] of roomOf) if (c === r.code) roomOf.delete(p)
   rooms.delete(r.code)
@@ -314,6 +361,12 @@ function leave(player: string) {
     const id = `bot-${Math.random().toString(36).slice(2, 10)}`
     const gp = r.game.players.find((p) => p.id === player)
     if (gp) gp.id = id
+    // (on the game's record: from here this seat is a bot's)
+    const k = r.recordIds?.indexOf(player) ?? -1
+    if (k >= 0 && r.record) {
+      r.record.seats[k].kind += `, normal/steady from move ${r.record.steps.length}`
+      r.recordIds![k] = id
+    }
     Object.assign(seat, { id, bot: true, connected: true, ready: true, level: 'normal', persona: 'steady', standIn: true })
   } else r.seats = r.seats.filter((s) => s.id !== player)
   if (r.host === player) r.host = people(r)[0]?.id ?? r.host
@@ -325,6 +378,7 @@ function leave(player: string) {
 function toLobby(r: Room) {
   clearTimeout(r.botTimer)
   r.botTimer = undefined
+  keepRecord(r)
   r.game = null
   forget(r)
   r.gen++
@@ -466,7 +520,10 @@ io.on('connection', (raw) => {
     if (!room.seats.every((s) => s.ready || s.id === player)) return reply(ack, { ok: false, error: 'Everyone needs to be ready.' })
     room.gen++
     room.brains = {}
-    room.game = newGame(room.seats.map((s) => ({ id: s.id, name: s.name })), (Math.random() * 2 ** 31) | 0, { knights: room.knights })
+    const seed = (Math.random() * 2 ** 31) | 0
+    room.game = newGame(room.seats.map((s) => ({ id: s.id, name: s.name })), seed, { knights: room.knights })
+    room.record = startRecord(room.knights ? 'knights' : 'base', seed, room.seats.map((s) => ({ name: s.name, kind: s.bot ? `${s.level ?? 'normal'}/${s.persona ?? 'steady'}` : 'human' })), 'site')
+    room.recordIds = room.seats.map((s) => s.id)
     log(`room ${room.code}: game ${room.gen} starts (${room.seats.map((s) => (s.bot ? `${s.name}[${s.level}]` : s.name)).join(', ')})`)
     reply(ack, { ok: true })
     send(room)

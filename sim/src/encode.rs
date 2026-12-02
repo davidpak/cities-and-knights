@@ -17,8 +17,8 @@ const VERT_F: usize = 6 + 8 + 1;
 const EDGE_F: usize = 4;
 /// each player (relative)
 const PLAYER_F: usize = 23;
-/// me only: hand, cards I can play by kind, cards bought this turn, a card played this turn
-const ME_F: usize = 5 + 5 + 1 + 1;
+/// me only: hand, cards I can play by kind, cards bought this turn, a card played this turn, what I could build now
+const ME_F: usize = 5 + 5 + 1 + 1 + 11;
 /// the bank, the pile, the phase, whose turn (relative), the turn, setup's round
 const GLOBAL_F: usize = 5 + 1 + 8 + 4 + 1 + 1;
 
@@ -135,6 +135,31 @@ pub fn encode(g: &Game, me: usize, bought: u32, out: &mut [f32]) {
     }
     out[o + 10] = (new as f32 / 3.).min(1.);
     out[o + 11] = g.card_played as u8 as f32;
+    // what I could build this moment: for a road, a settlement, a city and a card, whether I hold the cards (and
+    // have the piece), and how many cards short I am; then corners I could settle now, a settlement I could raise
+    // to a city, and whether a 7 would cost me half my hand
+    let costs = [COST_ROAD, COST_SETTLEMENT, COST_CITY, COST_CARD];
+    let piece = [pl.roads > 0, pl.settlements > 0, pl.cities > 0, g.pile.len() as i32 - bought as i32 > 0];
+    for k in 0..4 {
+        let short: u32 = (0..5).map(|r| costs[k][r].saturating_sub(pl.hand[r]) as u32).sum();
+        out[o + 12 + k] = (short == 0 && piece[k]) as u8 as f32;
+        out[o + 16 + k] = short as f32 / 5.;
+    }
+    let (mut spots, mut raise) = (0u32, false);
+    for v in 0..VERTS {
+        if g.owner[v] == me as i8 && g.kind[v] == 1 {
+            raise = true;
+        }
+        if g.owner[v] != NO || t.vert_neighbors[v].iter().any(|&u| g.owner[u as usize] != NO) {
+            continue;
+        }
+        if t.vert_edges[v].iter().any(|&e| g.road[e as usize] == me as i8) {
+            spots += 1;
+        }
+    }
+    out[o + 20] = spots.min(3) as f32 / 3.;
+    out[o + 21] = (raise && pl.cities > 0) as u8 as f32;
+    out[o + 22] = (g.hand_size(me) > HAND_LIMIT as u32) as u8 as f32;
     o += ME_F;
     // the bank, the pile, the phase, whose turn, the turn, setup's round
     for r in 0..5 {

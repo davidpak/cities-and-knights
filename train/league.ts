@@ -15,7 +15,9 @@
  *      points say how close everyone came, and with them it learns several times as much from the same games
  *   3. measure: one seat against three Experts, every seat over the same boards and dice, on boards never played
  *      before. A fair share is 25%.
- *   4. keep it, unless it is clearly worse than the best so far
+ *   4. compare: the best so far plays the same boards. One reading is partly luck, and the best was picked for a
+ *      good one, so it is never held to that: every reading it has had counts (`pool`). The newcomer is kept unless
+ *      it is clearly worse than that, and becomes the best if it did better on these boards
  * The best network so far is always `best.net`. With LAB_URL and LAB_TOKEN set, each generation goes to the lab.
  *
  *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 4000 (each generation after)
@@ -66,7 +68,7 @@ type Gen = {
   atTable: number | null
   gamesPerSec: number
 }
-type State = { gens: Gen[] }
+type State = { gens: Gen[]; /** the best's games against three Experts, over every time it was measured */ pool?: { w: number; n: number } }
 
 const statePath = join(dir, 'league.json')
 const file = (name: string) => join(dir, name)
@@ -136,15 +138,25 @@ async function main() {
     console.log(`  learned from ${learned.samples} positions: loss on unseen games ${learned.holdoutBefore.toFixed(3)} -> ${learned.holdout.toFixed(3)}`)
     // ---- 3. measure, on boards kept for this generation alone
     await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)
-    const m = tsx('vs-expert.ts', [cand, String(EVAL), String(424242 + gen * 100003), WORKERS, `guided:${MARGIN}`])
-    // ---- 4. keep it unless it is clearly worse than the best (its whole range below the best's share)
+    const boards = String(424242 + gen * 100003)
+    const m = tsx('vs-expert.ts', [cand, String(EVAL), boards, WORKERS, `guided:${MARGIN}`])
+    // ---- 4. compare with the best so far, on the same boards
     const top = s.gens.filter((g) => g.best).pop()
-    const kept = !top || m.hi >= top.share
-    const best = !top || m.share > top.share
+    let ref: Record<string, number> | null = null
+    if (top) {
+      ref = tsx('vs-expert.ts', [file('best.net'), String(EVAL), boards, WORKERS, `guided:${MARGIN}`])
+      const pool = (s.pool ??= { w: top.w, n: top.n })
+      pool.w += ref.w
+      pool.n += ref.n
+    }
+    const pooled = s.pool ? s.pool.w / s.pool.n : 0
+    const kept = !top || m.hi >= pooled
+    const best = !ref || m.share > ref.share
     if (kept) copyFileSync(cand, latest)
     if (best) copyFileSync(cand, file('best.net'))
     if (best) for (const g of s.gens) g.best = false
-    console.log(`  against three Experts: ${m.w}/${m.n} = ${(m.share * 100).toFixed(1)}% (90%: ${(m.lo * 100).toFixed(1)}–${(m.hi * 100).toFixed(1)})${best ? ' · the best so far' : kept ? '' : ' · set aside'}`)
+    if (best) s.pool = { w: m.w, n: m.n }
+    console.log(`  against three Experts: ${m.w}/${m.n} = ${(m.share * 100).toFixed(1)}% (90%: ${(m.lo * 100).toFixed(1)}–${(m.hi * 100).toFixed(1)})${ref ? `; the best so far (generation ${top!.gen}) on the same boards ${(ref.share * 100).toFixed(1)}%, over all its games ${(pooled * 100).toFixed(1)}%` : ''}${best ? ' · the new best' : kept ? '' : ' · set aside'}`)
     s.gens.push({
       gen,
       at: new Date().toISOString(),

@@ -21,7 +21,7 @@
  * The best network so far is always `best.net`. With LAB_URL and LAB_TOKEN set, each generation goes to the lab.
  *
  *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 4000 (each generation after)
- *   --eval 3200   --window 8   --explore 0.03   --margin 0.02   --points 0.5   --gens 1000   --workers (all cores)
+ *   --eval 3200   --window 8   --explore 0.03   --margin 0.01   --points 0.5   --hidden 512   --gens 1000   --workers (all cores)
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -42,8 +42,10 @@ const GAMES = Number(flag('games', '4000'))
 const EVAL = Number(flag('eval', '3200'))
 const WINDOW = Number(flag('window', '8'))
 const EXPLORE = flag('explore', '0.03')
-const MARGIN = flag('margin', '0.02')
+const MARGIN = flag('margin', '0.01')
 const POINTS = flag('points', '0.5')
+/** the width of a network started from nothing (one carried on keeps its own) */
+const HIDDEN = flag('hidden', '512')
 const GENS = Number(flag('gens', '1000'))
 const WORKERS = flag('workers', String(availableParallelism()))
 
@@ -135,7 +137,7 @@ async function main() {
     await report(s, `Generation ${gen}: learning`, played.gamesPerSec)
     const from = Math.max(1, gen - WINDOW + 1)
     const files = [file('g0.bin'), ...Array.from({ length: Math.max(0, gen - from + 1) }, (_, i) => file(`g${from + i}.bin`))].filter((f, i, a) => existsSync(f) && a.indexOf(f) === i)
-    const learned = learn(['--data', files.join(','), '--out', cand, '--points', POINTS, ...(gen === 0 ? [] : ['--from', latest, '--epochs', '3', '--lr', '0.0001'])])
+    const learned = learn(['--data', files.join(','), '--out', cand, '--points', POINTS, ...(gen === 0 ? ['--hidden', HIDDEN] : ['--from', latest, '--epochs', '3', '--lr', '0.0001'])])
     console.log(`  learned from ${learned.samples} positions: loss on unseen games ${learned.holdoutBefore.toFixed(3)} -> ${learned.holdout.toFixed(3)}`)
     // ---- 3. measure, on boards kept for this generation alone
     await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)

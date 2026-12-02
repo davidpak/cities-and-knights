@@ -4,7 +4,7 @@
  * Now and then a player makes a move at random instead, so the network also sees what the poor moves lead to.
  *
  *   npx tsx train/games.ts <out.bin> [games=1000] [seed=1] [--net file] [--seats 1|2|3|4|mix] [--explore 0.02]
- *                          [--keep 60] [--workers n] [--guided 0.02]
+ *                          [--keep 60] [--workers n] [--guided 0.01]
  *
  * With --guided m the network's seats are Expert with the network looking over its shoulder (train/seat.ts).
  *

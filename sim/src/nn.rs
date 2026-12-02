@@ -175,6 +175,76 @@ pub fn loss(net: &Net, samples: &[Sample]) -> f32 {
     total / samples.len().max(1) as f32
 }
 
+/// the gradient of a run of samples, added into `g`: returns their summed loss
+fn grad(net: &Net, soft_all: f32, batch: &[&Sample], g: &mut Net) -> f32 {
+    let (h1, h2) = (net.h1, net.h2);
+    let mut s = net.scratch();
+    let mut d2 = vec![0f32; h2];
+    let mut d1 = vec![0f32; h1];
+    let mut loss = 0.;
+    for smp in batch {
+        s.nz.clear();
+        for (i, &q) in smp.x.iter().enumerate() {
+            if q != 0 {
+                s.nz.push((i, q as f32 / 255.));
+            }
+        }
+        let z = net.forward_sparse(&mut s);
+        let n = smp.players as usize;
+        let p = softmax(&z, n);
+        // what to learn towards: who won, blended with each seat's share of the final points
+        let total: f32 = smp.pts[..n].iter().map(|&v| v as f32).sum();
+        let soft = if total > 0. { soft_all } else { 0. };
+        // output layer
+        let mut dz = [0f32; OUT];
+        for k in 0..n {
+            let t = (1. - soft) * if k == smp.winner as usize { 1. } else { 0. } + if soft > 0. { soft * smp.pts[k] as f32 / total } else { 0. };
+            loss -= t * p[k].max(1e-7).ln();
+            dz[k] = p[k] - t;
+        }
+        d2.iter_mut().for_each(|x| *x = 0.);
+        for k in 0..n {
+            g.b3[k] += dz[k];
+            let row = &mut g.w3[k * h2..(k + 1) * h2];
+            for j in 0..h2 {
+                row[j] += dz[k] * s.a2[j];
+                d2[j] += dz[k] * net.w3[k * h2 + j];
+            }
+        }
+        // second layer
+        d1.iter_mut().for_each(|x| *x = 0.);
+        for j in 0..h2 {
+            if s.a2[j] <= 0. {
+                continue;
+            }
+            let dj = d2[j];
+            g.b2[j] += dj;
+            let grow = &mut g.w2[j * h1..(j + 1) * h1];
+            let wrow = &net.w2[j * h1..(j + 1) * h1];
+            for i in 0..h1 {
+                grow[i] += dj * s.a1[i];
+                d1[i] += dj * wrow[i];
+            }
+        }
+        // first layer (only the inputs that were on)
+        for i in 0..h1 {
+            if s.a1[i] <= 0. {
+                d1[i] = 0.;
+            }
+        }
+        for (a, d) in g.b1.iter_mut().zip(&d1) {
+            *a += d;
+        }
+        for &(i, xv) in &s.nz {
+            let row = &mut g.w1[i * h1..(i + 1) * h1];
+            for (g, d) in row.iter_mut().zip(&d1) {
+                *g += xv * d;
+            }
+        }
+    }
+    loss
+}
+
 /// Adam over the whole network, with the gradient of a batch summed in place
 pub struct Trainer {
     pub lr: f32,
@@ -182,8 +252,11 @@ pub struct Trainer {
     /// how much of what it learns towards is each seat's share of the final points, the rest being who won
     /// (0: who won alone). A win is one bit a game; the points say how close everyone came.
     pub soft: f32,
+    /// how many threads share a batch (1: the plain loop)
+    pub threads: usize,
     step: i32,
     g: Net,
+    more: Vec<Net>,
     m: Net,
     v: Net,
 }
@@ -195,79 +268,56 @@ fn zeros_like(n: &Net) -> Net {
 
 impl Trainer {
     pub fn new(net: &Net, lr: f32) -> Trainer {
-        Trainer { lr, l2: 1e-6, soft: 0., step: 0, g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
+        Trainer { lr, l2: 1e-6, soft: 0., threads: 1, step: 0, more: vec![], g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
     }
 
     /// one step on a batch: returns the mean loss (cross-entropy of who won)
     pub fn train(&mut self, net: &mut Net, batch: &[&Sample]) -> f32 {
-        let (h1, h2) = (net.h1, net.h2);
-        for v in [&mut self.g.w1, &mut self.g.b1, &mut self.g.w2, &mut self.g.b2, &mut self.g.w3, &mut self.g.b3] {
-            v.iter_mut().for_each(|x| *x = 0.);
-        }
-        let mut s = net.scratch();
-        let mut d2 = vec![0f32; h2];
-        let mut d1 = vec![0f32; h1];
-        let mut loss = 0.;
-        for smp in batch {
-            s.nz.clear();
-            for (i, &q) in smp.x.iter().enumerate() {
-                if q != 0 {
-                    s.nz.push((i, q as f32 / 255.));
+        let zero = |n: &mut Net| {
+            for v in [&mut n.w1, &mut n.b1, &mut n.w2, &mut n.b2, &mut n.w3, &mut n.b3] {
+                v.iter_mut().for_each(|x| *x = 0.);
+            }
+        };
+        zero(&mut self.g);
+        let threads = self.threads.clamp(1, batch.len().max(1));
+        let loss = if threads == 1 {
+            grad(net, self.soft, batch, &mut self.g)
+        } else {
+            // the batch shared out between the threads, each summing into its own copy; the copies are then added
+            // in order, so a given number of threads always gives the same result
+            while self.more.len() < threads - 1 {
+                self.more.push(zeros_like(net));
+            }
+            let per = batch.len().div_ceil(threads);
+            let (soft, shared) = (self.soft, &*net);
+            let mut parts = batch.chunks(per);
+            let first = parts.next().unwrap();
+            let g0 = &mut self.g;
+            let mut loss = 0.;
+            std::thread::scope(|sc| {
+                let hands: Vec<_> = parts
+                    .zip(self.more.iter_mut())
+                    .map(|(part, g)| {
+                        sc.spawn(move || {
+                            zero(g);
+                            grad(shared, soft, part, g)
+                        })
+                    })
+                    .collect();
+                loss = grad(shared, soft, first, g0);
+                for h in hands {
+                    loss += h.join().unwrap();
+                }
+            });
+            for g in self.more.iter().take(threads - 1) {
+                for (to, from) in [(&mut self.g.w1, &g.w1), (&mut self.g.b1, &g.b1), (&mut self.g.w2, &g.w2), (&mut self.g.b2, &g.b2), (&mut self.g.w3, &g.w3), (&mut self.g.b3, &g.b3)] {
+                    for (a, b) in to.iter_mut().zip(from) {
+                        *a += b;
+                    }
                 }
             }
-            let z = net.forward_sparse(&mut s);
-            let n = smp.players as usize;
-            let p = softmax(&z, n);
-            // what to learn towards: who won, blended with each seat's share of the final points
-            let total: f32 = smp.pts[..n].iter().map(|&v| v as f32).sum();
-            let soft = if total > 0. { self.soft } else { 0. };
-            // output layer
-            let mut dz = [0f32; OUT];
-            for k in 0..n {
-                let t = (1. - soft) * if k == smp.winner as usize { 1. } else { 0. } + if soft > 0. { soft * smp.pts[k] as f32 / total } else { 0. };
-                loss -= t * p[k].max(1e-7).ln();
-                dz[k] = p[k] - t;
-            }
-            d2.iter_mut().for_each(|x| *x = 0.);
-            for k in 0..n {
-                self.g.b3[k] += dz[k];
-                let row = &mut self.g.w3[k * h2..(k + 1) * h2];
-                for j in 0..h2 {
-                    row[j] += dz[k] * s.a2[j];
-                    d2[j] += dz[k] * net.w3[k * h2 + j];
-                }
-            }
-            // second layer
-            d1.iter_mut().for_each(|x| *x = 0.);
-            for j in 0..h2 {
-                if s.a2[j] <= 0. {
-                    continue;
-                }
-                let dj = d2[j];
-                self.g.b2[j] += dj;
-                let grow = &mut self.g.w2[j * h1..(j + 1) * h1];
-                let wrow = &net.w2[j * h1..(j + 1) * h1];
-                for i in 0..h1 {
-                    grow[i] += dj * s.a1[i];
-                    d1[i] += dj * wrow[i];
-                }
-            }
-            // first layer (only the inputs that were on)
-            for i in 0..h1 {
-                if s.a1[i] <= 0. {
-                    d1[i] = 0.;
-                }
-            }
-            for (a, d) in self.g.b1.iter_mut().zip(&d1) {
-                *a += d;
-            }
-            for &(i, xv) in &s.nz {
-                let row = &mut self.g.w1[i * h1..(i + 1) * h1];
-                for (g, d) in row.iter_mut().zip(&d1) {
-                    *g += xv * d;
-                }
-            }
-        }
+            loss
+        };
         // Adam
         self.step += 1;
         let (b1, b2, eps) = (0.9f32, 0.999f32, 1e-8f32);

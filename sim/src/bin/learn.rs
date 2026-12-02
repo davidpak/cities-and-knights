@@ -25,6 +25,7 @@ fn main() {
     let (mut data, mut out, mut from) = (String::new(), String::from("runs/league/next.net"), String::new());
     let (mut hidden, mut epochs, mut lr, mut batch, mut l2, mut hold) = (256usize, 12f32, 3e-4f32, 256usize, 1e-5f32, 0.05f32);
     let mut points = 0f32;
+    let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i + 1 < v.len() {
@@ -40,6 +41,7 @@ fn main() {
             "--l2" => l2 = x.parse().unwrap(),
             "--holdout" => hold = x.parse().unwrap(),
             "--points" => points = x.parse().unwrap(),
+            "--threads" => threads = x.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
         i += 2;
@@ -62,6 +64,7 @@ fn main() {
     let mut trainer = Trainer::new(&net, lr);
     trainer.l2 = l2;
     trainer.soft = points;
+    trainer.threads = threads;
     // Learn until it stops getting better at games it hasn't seen: after each fifth of a pass through the positions
     // the held-back games are tried; the best network so far is the one kept. Three tries in a row without a gain
     // (the rate halved after each) and it stops: beyond that it would be learning these boards by heart.

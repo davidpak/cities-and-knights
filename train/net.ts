@@ -18,9 +18,15 @@ export type Net = {
   b2: Float32Array
   w3: Float32Array
   b3: Float32Array
+  /** more networks whose judgement is averaged with this one's (a path of several files joined by "+") */
+  also?: Net[]
 }
 
 export function loadNet(path: string): Net {
+  if (path.includes('+')) {
+    const [first, ...rest] = path.split('+').map(loadNet)
+    return { ...first, also: rest }
+  }
   const buf = readFileSync(path)
   if (buf.toString('latin1', 0, 6) !== 'TPNET1') throw new Error(`${path}: not a network file`)
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
@@ -89,5 +95,8 @@ export function softmax(z: Float32Array, players: number): number[] {
 
 /** the chance that the one who sees (slot 0) wins, among `players` players */
 export function value(net: Net, x: Float32Array, players: number): number {
-  return softmax(forward(net, x), players)[0]
+  let v = softmax(forward(net, x), players)[0]
+  if (!net.also) return v
+  for (const n of net.also) v += softmax(forward(n, x), players)[0]
+  return v / (net.also.length + 1)
 }

@@ -131,6 +131,23 @@ science, Moss plays it straight.
 base games a fair share is 25%: Easy wins about 1% against three Normals, Normal and Hard about 55% against three of
 the level below, and Expert about 46% against three Hards.
 
+### Making the bots better, and knowing it
+
+No change to the bots goes in on a feeling. Two checks:
+
+- **The arena** (`npx tsx train/arena.ts 400 knights HEAD expert`): the bot in the working tree plays the bot as it
+  was at a git ref, on the same boards and dice, in each of the four seats in turn (one challenger, three of the old
+  bot). It prints the challenger's share of wins with its 95% interval: 25% is even, and it is only stronger if the
+  whole interval is above 25%. A game takes about a second, so 400 boards (1,600 games) take about a quarter of an
+  hour on four cores.
+- **The blunder file** (`shared/blunders.test.ts`, part of `npm test`): moves no bot above Easy may ever make, each
+  one seen at the table or found by looking for a choice left to chance. A dumb move spotted in play becomes a
+  test here first, then gets fixed.
+
+The rule for a bot's choice: weigh every option the rules allow by the position it leads to (what everyone's
+towns make, who we'd hold back), and take the best. Nothing is picked at random above Easy, and a card that would
+do nothing is kept.
+
 ## Layout
 
 | Folder | What's in it |

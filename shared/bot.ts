@@ -21,7 +21,7 @@
  */
 import { TOPO } from './board.ts'
 import {
-  activateSpots, affordable, canAct, canPlay, chaseSpots, citySpots, handLimit, improveCost, knightMoves, knightSpots, longestRun, pickTargets,
+  activateSpots, affordable, canAct, canPlay, chaseSpots, citySpots, handLimit, improveCost, knightMoves, knightSpots, longestRun, openRoads, pickTargets,
   promoteSpots, resourceOf, roadSpots, robberSpots, settlementSpots, tradeRatios, wallSpots, winPoints,
   type Action, type GameState, type View,
 } from './engine.ts'
@@ -395,7 +395,7 @@ export function botAction(s: S, p: number, rnd: () => number, b: Brain = brain()
     if (!ph.owed[p]) return null
     const mine = s.players[p].progress ?? []
     if (!mine.length) return null
-    return { type: 'discardProgress', card: pick(mine, rnd).card }
+    return { type: 'discardProgress', card: easy ? pick(mine, rnd).card : best(mine, (m) => -cardWorth(c, m.card)).card }
   }
 
   const o = ph.kind === 'main' ? s.offers.find((x) => x.from !== p && (x.to === undefined || x.to === p) && !x.declined.includes(p) && !x.accepted.includes(p)) : undefined
@@ -420,6 +420,8 @@ export function botAction(s: S, p: number, rnd: () => number, b: Brain = brain()
         const blocked = TOPO.hexes[s.robber].vertices.reduce((n, v) => n + (s.buildings[v]?.owner === p ? (s.buildings[v].kind === 'city' ? 2 : 1) * pipsOf(s, s.robber) : 0), 0)
         if (blocked >= (easy ? 1 : 4)) return { type: 'playKnight' }
       }
+      // the roll of our choosing, when there is one worth choosing
+      if (!easy && s.players[p].progress?.some((m) => m.card === 'augury') && !s.offers.length && bestRoll(c).score > 0) return { type: 'playProgress', card: 'augury' }
       return { type: 'roll' }
     case 'robber':
       return { type: 'moveRobber', hex: robberHex(c) }
@@ -1087,6 +1089,9 @@ function progressMove(c: Ctx): Action | null {
     if (card.card === 'scaffold' && !TRACKS.some((t) => (improveCost(s, p, t)?.[TRACK_GOOD[t]] ?? 99) - 1 <= hand[TRACK_GOOD[t]])) continue
     if (card.card === 'irrigation' && !besideTerrain(s, p, 'fields')) continue
     if (card.card === 'mining' && !besideTerrain(s, p, 'mountains')) continue
+    // (and a few do nothing, or harm, without a target worth having)
+    if (card.card === 'surveyor' && !bestSwap(c, surveyable(s))) continue
+    if (card.card === 'envoy' && !(bestCut(c, openRoads(s)).score > 0)) continue
     if (playable(s, p, card.card)) return { type: 'playProgress', card: card.card }
   }
   return null
@@ -1128,6 +1133,114 @@ const NEED: Partial<Record<Progress, 'hex' | 'good' | 'resource' | 'commodity' |
   ruse: 'enemyKnight', spy: 'player', augury: 'number', mason: 'myCity', surveyor: 'token', physician: 'mySettlement',
 }
 
+// ---------------------------------------------------------------- a card's target: every choice weighed, none left to chance
+
+/** how much a gain of ours counts against the same gain by one of them (three of them, one of us) */
+const OURS = 3
+
+/** what the board makes for player i, in pips (36: a card a roll), each good weighed (for us: by what we lack) */
+function income(c: Ctx, s: S, i: number): number {
+  const y = production(s, i, true)
+  return GOODS.reduce((n, g) => n + y[g] * (i === c.p ? c.w[g] : COMMODITIES.includes(g as never) ? 1.1 : 1), 0)
+}
+
+/** the board as we see it for everyone: ours counted OURS times, each of theirs by how much we'd hold them back */
+const standing = (c: Ctx, s: S) => c.s.players.reduce((n, _, i) => n + (i === c.p ? OURS * income(c, s, i) : -threat(c, i) * income(c, s, i)), 0)
+
+/** the tiles whose number tokens may be swapped */
+const surveyable = (s: S) => s.tiles.map((t, i) => ({ t, i })).filter(({ t }) => t.number !== null && ![2, 6, 8, 12].includes(t.number)).map(({ i }) => i)
+
+/** the best swap of two number tokens among these tiles (the first one given, or free), or none that helps */
+function bestSwap(c: Ctx, tiles: number[], first?: number): { a: number; b: number; score: number } | null {
+  const { s } = c
+  const now = standing(c, s)
+  let top: { a: number; b: number; score: number } | null = null
+  const as = first === undefined ? tiles : [first]
+  for (const a of as)
+    for (const b of tiles) {
+      if (b === a || (first === undefined && b < a) || s.tiles[a].number === s.tiles[b].number) continue
+      const tl = s.tiles.map((t, i) => (i === a ? { ...t, number: s.tiles[b].number } : i === b ? { ...t, number: s.tiles[a].number } : t))
+      const score = standing(c, { ...s, tiles: tl } as S) - now
+      if (!top || score > top.score) top = { a, b, score }
+    }
+  // (worth a card only if it gains us about a pip, all told; once begun, the best of what's left)
+  return top && (first !== undefined || top.score >= OURS) ? top : null
+}
+
+/** the open-ended road whose loss hurts its owner most (never one of ours) */
+function bestCut(c: Ctx, roads: number[]): { e: number; score: number } {
+  const { s, p } = c
+  let top = { e: roads[0], score: -Infinity }
+  for (const e of roads) {
+    const o = s.roads[e]
+    let score = -100
+    if (o !== p) {
+      const { [e]: _gone, ...rest } = s.roads
+      const before = longestRun(s, o)
+      const after = longestRun({ ...s, roads: rest } as S, o)
+      const rival = Math.max(0, ...s.players.map((_, i) => (i === o ? 0 : longestRun(s, i))))
+      // (their Longest Road gone or shaken; a way to a good corner closed)
+      const award = s.longestRoad === o && after < before ? (after < LONGEST_ROAD_MIN || after <= rival ? 8 : 2) : (before - after) * 0.5
+      const ed = TOPO.edges[e]
+      const corner = Math.max(0, ...[ed.a, ed.b].filter((v) => openSite(s, v)).map((v) => pips(s, v)))
+      score = (1 + award + corner * 0.3) * threat(c, o)
+    }
+    if (score > top.score) top = { e, score }
+  }
+  return top
+}
+
+/** what player i takes when n is rolled */
+function madeOn(s: S, i: number, n: number): Hand {
+  const out = emptyHand()
+  for (const [v, b] of Object.entries(s.buildings)) {
+    if (b.owner !== i) continue
+    for (const h of TOPO.vertices[Number(v)].hexes) {
+      const t = s.tiles[h]
+      const r = resourceOf(t)
+      if (!r || t.number !== n || s.robber === h) continue
+      if (b.kind !== 'city') out[r] += 1
+      else if (s.mode === 'knights') for (const [g, k] of Object.entries(CITY_YIELD[t.terrain as keyof typeof CITY_YIELD])) out[g as Good] += k ?? 0
+      else out[r] += 2
+    }
+  }
+  return out
+}
+
+/** the roll that would do us the most good (and them the least) */
+function bestRoll(c: Ctx): { n: number; score: number } {
+  const { s, p, hand } = c
+  const goal = rank(c)[0]?.cost
+  return [2, 3, 4, 5, 6, 8, 9, 10, 11, 12]
+    .map((n) => {
+      let score = 0
+      s.players.forEach((_, i) => {
+        const y = madeOn(s, i, n)
+        if (i !== p) return void (score -= threat(c, i) * handSize(y))
+        score += OURS * GOODS.reduce((k, g) => k + y[g] * c.w[g], 0)
+        // (and it brings our goal nearer)
+        if (goal) score += OURS * (eta(c, hand, goal) - eta(c, sub(hand, y, 1), goal))
+      })
+      return { n, score }
+    })
+    .reduce((a, b) => (b.score > a.score ? b : a))
+}
+
+/** roughly what a progress card in hand is worth to us now (to keep, or to take) */
+function cardWorth(c: Ctx, card: Progress): number {
+  const { s, p } = c
+  const base: Partial<Record<Progress, number>> = {
+    trader: 6, corner: 6, turncoat: 6, physician: 6, roadCrew: 5, augury: 4, bargain: 4, feast: 4, sheriff: 4, smith: 4, caravan: 3.5, spy: 3.5,
+    guild: 3, unrest: 3, rally: 3, mason: 3, surveyor: 3, irrigation: 3, mining: 3, ruse: 2.5, envoy: 2.5, scaffold: 2.5, charter: 2.5,
+  }
+  if (card === 'irrigation' && !besideTerrain(s, p, 'fields')) return 0.5
+  if (card === 'mining' && !besideTerrain(s, p, 'mountains')) return 0.5
+  if (card === 'mason' && !(s.players[p].pieces.wall > 0 && wallSpots(s, p).length)) return 0.5
+  if (card === 'smith' && !promoteSpots(s, p).length) return 1
+  if (card === 'surveyor' && !bestSwap(c, surveyable(s))) return 1
+  return base[card] ?? 3
+}
+
 function pickMove(c: Ctx): Action {
   const { s, p, rnd } = c
   const ph = s.phase
@@ -1162,6 +1275,37 @@ function pickMove(c: Ctx): Action {
     case 'hex':
       t = best(targets as number[], (h) => pipsOf(s, h) + rnd())
       break
+    case 'token': {
+      // the swap that does us the most good (and them the least): its first tile, then its second
+      if (c.b.level === 'easy') {
+        const other = (targets as number[]).filter((h) => ph.step === 0 || s.tiles[h].number !== s.tiles[ph.data[0] as number].number)
+        if (other.length) t = pick(other, rnd)
+        break
+      }
+      const sw = ph.step === 0 ? bestSwap(c, targets as number[]) : bestSwap(c, targets as number[], ph.data[0] as number)
+      if (sw) t = ph.step === 0 ? sw.a : sw.b
+      else if (ph.step === 0) return { type: 'cancelPick' }
+      break
+    }
+    case 'road': {
+      const cut = bestCut(c, targets as number[])
+      if (cut.score <= 0 && ph.step === 0 && c.b.level !== 'easy') return { type: 'cancelPick' }
+      t = cut.e
+      break
+    }
+    case 'myCity':
+      // the wall goes round the city that makes the most
+      t = best(targets as number[], (v) => pips(s, v) + rnd() * 0.01)
+      break
+    case 'number':
+      if (c.b.level !== 'easy') t = bestRoll(c).n
+      break
+    case 'theirCard': {
+      // (their cards lie open to us now: the one worth most)
+      const theirs = s.players[ph.data[0] as number].progress
+      if (theirs && c.b.level !== 'easy') t = best(targets as number[], (i) => (theirs[i] ? cardWorth(c, theirs[i].card) : 0))
+      break
+    }
   }
   return { type: 'pick', target: t }
 }

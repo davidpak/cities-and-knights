@@ -1026,8 +1026,25 @@ function trade(s: GameState, o: Offer, to: number, pick: Hand): string | void {
   log(s, `${from.name} trades with ${them.name}.`, o.from)
 }
 
+/** a deep copy of plain data (objects, arrays, numbers, text: all a game's state is made of). Every move and every
+ *  look at the table copies the state, and this is several times quicker at it than structuredClone. */
+function copy<T>(v: T): T {
+  if (v === null || typeof v !== 'object') return v
+  if (Array.isArray(v)) {
+    const out = new Array(v.length)
+    for (let i = 0; i < v.length; i++) out[i] = copy(v[i])
+    return out as T
+  }
+  const out: Record<string, unknown> = {}
+  for (const k in v) out[k] = copy((v as Record<string, unknown>)[k])
+  return out as T
+}
+
 export function apply(state: GameState, p: number, a: Action): Result {
-  const s: GameState = structuredClone(state)
+  // (the log and the events are lists of lines never changed once written: the new state takes its own list of the
+  // same lines, which is most of the copying saved)
+  const s = {} as Record<string, unknown> as GameState
+  for (const k in state) (s as Record<string, unknown>)[k] = k === 'log' || k === 'events' ? state[k].slice() : copy(state[k as keyof GameState])
   const r = step(s, p, a)
   if (r) return fail(r)
   enforceProgressLimit(s)
@@ -1801,12 +1818,22 @@ export type View = Omit<GameState, 'rng' | 'pile' | 'players' | 'x'> & {
 
 /** the state as player `you` may see it (-1 for a spectator): others' hands and cards become counts */
 export function viewFor(s: GameState, you: number): View {
+  return look(s, you, copy)
+}
+
+/** the same view without the copying: it shares the state's own parts, so it is only for a reader that changes
+ *  nothing and keeps nothing (a bot choosing its move, thousands of times a second in training) */
+export function glance(s: GameState, you: number): View {
+  return look(s, you, (v) => v)
+}
+
+function look(s: GameState, you: number, dup: <T>(v: T) => T): View {
   const over = s.phase.kind === 'over'
   const { rng: _r, pile, players, x, ...rest } = s
   void _r
-  const base = structuredClone(rest)
+  const base = dup(rest)
   // a fan's order is its holder's secret: others see only how many cards are in it
-  if (base.phase.kind === 'steal') base.phase.fans = Object.fromEntries(Object.entries(base.phase.fans ?? {}).map(([v, f]) => [v, Number(v) === you ? f : f.map(() => 'lumber' as Good)]))
+  if (base.phase.kind === 'steal') base.phase = { ...base.phase, fans: Object.fromEntries(Object.entries(base.phase.fans ?? {}).map(([v, f]) => [v, Number(v) === you ? f : f.map(() => 'lumber' as Good)])) }
   base.events = base.events.map((e) => {
     if (over) return e
     if (e.k === 'steal' && you !== e.thief && you !== e.victim) return { ...e, r: undefined }
@@ -1821,19 +1848,19 @@ export function viewFor(s: GameState, you: number): View {
   if (!over) delete base.stats
   // a snatch under way: the victim sees that it's happening, not who; the thief sees theirs; nobody else anything
   if (base.snatch && you !== base.snatch.thief) base.snatch = you === base.snatch.victim ? { ...base.snatch, thief: -1 } : null
-  const xv = x ? { ...structuredClone(x), decks: { trade: x.decks.trade.length, politics: x.decks.politics.length, science: x.decks.science.length } } : null
+  const xv = x ? { ...dup(x), decks: { trade: x.decks.trade.length, politics: x.decks.politics.length, science: x.decks.science.length } } : null
   return {
     ...base,
     x: xv,
     pile: pile.length,
     you,
     players: players.map((pl, i) => ({
-      ...structuredClone(pl),
+      ...dup(pl),
       hand: i === you ? { ...pl.hand } : null,
       handCount: handSize(pl.hand),
-      cards: i === you || over ? structuredClone(pl.cards) : null,
+      cards: i === you || over ? dup(pl.cards) : null,
       cardCount: pl.cards.length,
-      progress: i === you || over || (s.phase.kind === 'pick' && s.phase.card === 'spy' && s.phase.need === 'theirCard' && s.phase.data[0] === i && s.current === you) ? structuredClone(pl.progress) : null,
+      progress: i === you || over || (s.phase.kind === 'pick' && s.phase.card === 'spy' && s.phase.need === 'theirCard' && s.phase.data[0] === i && s.current === you) ? dup(pl.progress) : null,
       progressCount: pl.progress.length,
       points: victoryPoints(s, i, i === you || over),
     })),

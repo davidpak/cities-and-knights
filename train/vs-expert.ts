@@ -14,7 +14,7 @@
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { availableParallelism } from 'node:os'
-import { apply, newGame, viewFor, type GameState } from '../shared/engine.ts'
+import { apply, newGame, glance, type GameState } from '../shared/engine.ts'
 import { botAction, brain } from '../shared/bot.ts'
 import { loadNet, type Net } from './net.ts'
 import { guidedMove, memo, seatMove } from './seat.ts'
@@ -49,7 +49,7 @@ function playGame(net: Net, seed: number, champPos: number, mode: string): numbe
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
     for (let p = 0; p < PLAYERS && !moved; p++) {
-      const a = p === champPos ? (margin >= 0 ? guidedMove(net, s, p, mine, m, margin) : seatMove(net, s, p, m)) : botAction(viewFor(s, p), p, rnd, expert)
+      const a = p === champPos ? (margin >= 0 ? guidedMove(net, s, p, mine, m, margin) : seatMove(net, s, p, m)) : botAction(glance(s, p), p, rnd, expert)
       if (!a) continue
       const r = apply(s, p, a)
       if (!r.ok && a.type === 'snatch') continue

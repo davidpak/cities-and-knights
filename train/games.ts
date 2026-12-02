@@ -18,7 +18,7 @@ import { gzipSync } from 'node:zlib'
 import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { botAction, brain } from '../shared/bot.ts'
-import { apply, viewFor, type Action, type GameState } from '../shared/engine.ts'
+import { apply, glance, type Action, type GameState } from '../shared/engine.ts'
 import { closeRecord, dealt, seatOf, startRecord, type GameRecord } from '../shared/record.ts'
 import { legalMoves } from './agent.ts'
 import { encode, FEATURES, quantise } from './encode.ts'
@@ -88,11 +88,14 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; ne
   const taken: Taken[] = []
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
+    // (off their turn a player has something to do only in a discard, a payback, or with an offer or a snatch open)
+    const all = s.phase.kind === 'discard' || s.phase.kind === 'payback' || s.offers.length > 0 || s.snatch !== null
     for (let p = 0; p < PLAYERS && !moved; p++) {
+      if (!all && p !== s.current) continue
       const isNet = netSeats.includes(p)
       let a: Action | null
       let odd = 0
-      if (!isNet) a = botAction(viewFor(s, p), p, rnd, expert)
+      if (!isNet) a = botAction(glance(s, p), p, rnd, expert)
       else if (o.guided < 0) a = seatMove(o.net!, s, p, memos[p])
       else {
         // (now and then the network's favourite is tried even when it isn't sure: how it finds out whether it was right)

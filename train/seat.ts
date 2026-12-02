@@ -8,7 +8,7 @@
  */
 import { type Action, type GameState } from '../shared/engine.ts'
 import { botAction, brain } from '../shared/bot.ts'
-import { apply, viewFor } from '../shared/engine.ts'
+import { apply, glance } from '../shared/engine.ts'
 import { decideV, editable, legalMoves, moveValue, val, TRADES_A_TURN } from './agent.ts'
 import { gameFromState, handSize, victoryPoints, RES, WIN_POINTS } from './game.ts'
 import { type Net } from './net.ts'
@@ -109,7 +109,7 @@ function turnOut(s0: GameState, p: number, a: Action): GameState | null {
   if (!first.ok) return null
   let s = first.state
   for (let i = 0; i < 16 && a.type !== 'endTurn' && s.phase.kind !== 'over' && s.current === p; i++) {
-    let b = botAction(viewFor(s, p), p, () => 0.5, expert)
+    let b = botAction(glance(s, p), p, () => 0.5, expert)
     if (!b || WAITS.has(b.type)) {
       if (s.phase.kind !== 'main') break
       b = { type: 'endTurn' }
@@ -146,7 +146,7 @@ function outValue(net: Net, s: GameState, p: number, turn: number): number {
  */
 export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, margin: number, out?: { swapped: boolean }): Action | null {
   if (out) out.swapped = false
-  const a = botAction(viewFor(s, p), p, rnd, expert)
+  const a = botAction(glance(s, p), p, rnd, expert)
   if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch || s.phase.kind === 'roll') return a
   const g = gameFromState(s)
   const mine = moveValue(net, s, g, p, a)

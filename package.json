@@ -7,6 +7,7 @@
     "check": "npm --prefix client run check",
     "typecheck": "tsc -p shared --noEmit && (cd server && npx tsc --noEmit) && (cd client && npx tsc --noEmit)",
     "e2e": "tsx shared/server.e2e.ts",
+    "train": "tsx train/league.ts",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev"
   },

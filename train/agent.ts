@@ -21,7 +21,7 @@ export const TRADES_A_TURN = 3
 const X = new Float32Array(FEATURES)
 
 /** how good a position is for p: 1 or 0 if the game is over, else the network's chance */
-function val(net: Net, g: Game, p: number, bought: number): number {
+export function val(net: Net, g: Game, p: number, bought: number): number {
   encode(g, p, bought, X)
   if (g.phase.kind === 'over') return g.phase.winner === p ? 1 : 0
   return netValue(net, X, g.players.length)
@@ -29,7 +29,7 @@ function val(net: Net, g: Game, p: number, bought: number): number {
 
 const clonePlayer = (pl: Player): Player => ({ ...pl, hand: [...pl.hand] })
 /** a mirror cloned deeply enough to edit one player's hand and the bank (buy-a-card, discards) */
-function editable(g: Game): Game {
+export function editable(g: Game): Game {
   return { ...g, players: g.players.map(clonePlayer), bank: [...g.bank] }
 }
 
@@ -87,8 +87,29 @@ export function legalMoves(g: Game, p: number): Action[] {
   return out
 }
 
+/** how good the position after move `a` looks to p (null if the engine refuses the move). Rolling is judged on the
+ *  position as it stands; a card bought is paid for and counted, its kind not shown. */
+export function moveValue(net: Net, s: GameState, g: Game, p: number, a: Action): number | null {
+  if (a.type === 'roll') return val(net, g, p, 0)
+  if (a.type === 'buyCard') {
+    const c = editable(g)
+    for (let r = 0; r < 5; r++) {
+      c.players[p].hand[r] -= COST_CARD[r]
+      c.bank[r] += COST_CARD[r]
+    }
+    return val(net, c, p, 1)
+  }
+  const r = apply(s, p, a)
+  return r.ok ? val(net, gameFromState(r.state), p, 0) : null
+}
+
 /** the move player p makes. `trades` carries how many bank trades p has made this turn, so it can't trade in circles. */
 export function decide(s: GameState, p: number, net: Net, trades: { turn: number; count: number }): Action {
+  return decideV(s, p, net, trades).move
+}
+
+/** the move, and how good the position it leads to looks to p (their chance of winning) */
+export function decideV(s: GameState, p: number, net: Net, trades: { turn: number; count: number }): { move: Action; v: number } {
   const g = gameFromState(s)
 
   // a discard: drop cards one at a time, each the one whose loss hurts least
@@ -114,7 +135,7 @@ export function decide(s: GameState, p: number, net: Net, trades: { turn: number
       copy.bank[bestR] += 1
       cards[bestR] += 1
     }
-    return { type: 'discard', cards: fullHand(cards) }
+    return { move: { type: 'discard', cards: fullHand(cards) }, v: val(net, copy, p, 0) }
   }
 
   // a steal: from whoever leads (on points showing, then cards held, then seat)
@@ -129,7 +150,7 @@ export function decide(s: GameState, p: number, net: Net, trades: { turn: number
         bestV = v
       }
     }
-    return { type: 'steal', victim: bestV }
+    return { move: { type: 'steal', victim: bestV }, v: val(net, g, p, 0) }
   }
 
   let moves = legalMoves(g, p)
@@ -138,25 +159,12 @@ export function decide(s: GameState, p: number, net: Net, trades: { turn: number
   let best = -Infinity
   let bestMove = moves[0]
   for (const a of moves) {
-    let v: number
-    if (a.type === 'roll') {
-      v = val(net, g, p, 0)
-    } else if (a.type === 'buyCard') {
-      const c = editable(g)
-      for (let r = 0; r < 5; r++) {
-        c.players[p].hand[r] -= COST_CARD[r]
-        c.bank[r] += COST_CARD[r]
-      }
-      v = val(net, c, p, 1)
-    } else {
-      const r = apply(s, p, a)
-      if (!r.ok) continue
-      v = val(net, gameFromState(r.state), p, 0)
-    }
+    const v = moveValue(net, s, g, p, a)
+    if (v === null) continue
     if (v > best) {
       best = v
       bestMove = a
     }
   }
-  return bestMove
+  return { move: bestMove, v: best }
 }

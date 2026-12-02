@@ -1,0 +1,105 @@
+//! Learn from games already played (train/games.ts writes them): who went on to win, from each position kept.
+//!
+//!   cargo run --release --bin learn -- --data a.bin,b.bin --out runs/league/next.net [--from runs/league/best.net]
+//!
+//! The last part of the newest file is held back, never learned from: the loss on it says how well the network
+//! predicts games it hasn't seen (1.386 is knowing nothing, in a four-player game). It learns for as long as that
+//! loss keeps falling, and no longer (--epochs is the most passes it may take).
+//! Prints a JSON line: {"samples":n,"steps":s,"loss":l,"holdoutBefore":a,"holdout":b,"secs":t}
+
+use std::time::Instant;
+use tp_sim::encode::FEATURES;
+use tp_sim::nn::{loss, Net, Sample, Trainer};
+use tp_sim::Pick;
+
+fn read(path: &str) -> Vec<Sample> {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let rec = FEATURES + 2;
+    assert!(bytes.len() % rec == 0, "{path}: not a samples file");
+    bytes.chunks(rec).map(|c| Sample { x: c[..FEATURES].to_vec(), winner: c[FEATURES], players: c[FEATURES + 1] }).collect()
+}
+
+fn main() {
+    let (mut data, mut out, mut from) = (String::new(), String::from("runs/league/next.net"), String::new());
+    let (mut hidden, mut epochs, mut lr, mut batch, mut l2, mut hold) = (256usize, 12f32, 3e-4f32, 256usize, 1e-5f32, 0.05f32);
+    let v: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i + 1 < v.len() {
+        let x = &v[i + 1];
+        match v[i].as_str() {
+            "--data" => data = x.clone(),
+            "--out" => out = x.clone(),
+            "--from" => from = x.clone(),
+            "--hidden" => hidden = x.parse().unwrap(),
+            "--epochs" => epochs = x.parse().unwrap(),
+            "--lr" => lr = x.parse().unwrap(),
+            "--batch" => batch = x.parse().unwrap(),
+            "--l2" => l2 = x.parse().unwrap(),
+            "--holdout" => hold = x.parse().unwrap(),
+            other => panic!("unknown option {other}"),
+        }
+        i += 2;
+    }
+    let t0 = Instant::now();
+    let files: Vec<&str> = data.split(',').filter(|s| !s.is_empty()).collect();
+    assert!(!files.is_empty(), "--data a.bin,b.bin");
+    let mut all: Vec<Sample> = vec![];
+    let mut held: Vec<Sample> = vec![];
+    for (k, f) in files.iter().enumerate() {
+        let mut s = read(f);
+        if k + 1 == files.len() {
+            let keep = s.len() - ((s.len() as f32 * hold) as usize).min(s.len());
+            held = s.split_off(keep);
+        }
+        all.append(&mut s);
+    }
+    let mut net = if from.is_empty() { Net::new(FEATURES, hidden, hidden, 20261202) } else { Net::load(&from).unwrap_or_else(|e| panic!("{from}: {e}")) };
+    let before = loss(&net, &held);
+    let mut trainer = Trainer::new(&net, lr);
+    trainer.l2 = l2;
+    // Learn until it stops getting better at games it hasn't seen: after each fifth of a pass through the positions
+    // the held-back games are tried; the best network so far is the one kept. Three tries in a row without a gain
+    // (the rate halved after each) and it stops: beyond that it would be learning these boards by heart.
+    let steps = ((all.len() as f32 * epochs) / batch as f32).ceil() as usize;
+    let check = ((all.len() as f32 * 0.2) / batch as f32).ceil().max(1.) as usize;
+    let mut pick = Pick(0x51ED_270B ^ all.len() as u64);
+    // (each position is seen turned or mirrored at random, one of the board's twelve symmetries: the same position)
+    let syms: Vec<Vec<usize>> = serde_json::from_str(include_str!("../../symmetry.json")).expect("symmetry.json");
+    let mut turned: Vec<Sample> = (0..batch).map(|_| Sample { x: vec![0; FEATURES], winner: 0, players: 4 }).collect();
+    let (mut sum, mut n) = (0f32, 0usize);
+    let (mut best, mut best_loss, mut best_train, mut stale, mut done) = (net.clone(), before, f32::NAN, 0, 0usize);
+    for step in 0..steps {
+        for t in turned.iter_mut() {
+            let s = &all[pick.below(all.len())];
+            let map = &syms[pick.below(syms.len())];
+            for (i, &from) in map.iter().enumerate() {
+                t.x[i] = s.x[from];
+            }
+            (t.winner, t.players) = (s.winner, s.players);
+        }
+        let b: Vec<&Sample> = turned.iter().collect();
+        sum += trainer.train(&mut net, &b);
+        n += 1;
+        done = step + 1;
+        if done % check == 0 || done == steps {
+            let h = if held.is_empty() { sum / n as f32 } else { loss(&net, &held) };
+            eprintln!("  {:.1} passes: loss {:.4}, on unseen games {h:.4}", done as f32 * batch as f32 / all.len() as f32, sum / n as f32);
+            if h < best_loss || (held.is_empty() && done == steps) {
+                (best, best_loss, best_train, stale) = (net.clone(), h, sum / n as f32, 0);
+            } else {
+                stale += 1;
+                trainer.lr *= 0.5;
+                if stale >= 3 {
+                    break;
+                }
+            }
+            (sum, n) = (0., 0);
+        }
+    }
+    let (net, after, steps, sum, n) = (best, best_loss, done, best_train, 1usize);
+    if let Some(dir) = std::path::Path::new(&out).parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    net.save(&out).unwrap();
+    println!("{}", serde_json::json!({ "samples": all.len(), "held": held.len(), "steps": steps, "loss": sum / n.max(1) as f32, "holdoutBefore": before, "holdout": after, "secs": t0.elapsed().as_secs_f64() }));
+}

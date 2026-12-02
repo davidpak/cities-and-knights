@@ -1,0 +1,130 @@
+/**
+ * A network's seat at the real table: its move whenever it has one to make. The network itself (train/agent.ts)
+ * chooses among its own moves; here it also trades with the other players, judged the same way: a trade is good
+ * when the position after it looks better to the network than the position without it.
+ *   - an offer to us: taken when it leaves us clearly better off (never from someone about to win)
+ *   - on our turn: one card for one (then two for one) offered to the table, when holding the other card would
+ *     beat the best move we have now; settled with whoever said yes and is furthest from winning
+ */
+import { type Action, type GameState } from '../shared/engine.ts'
+import { botAction, brain } from '../shared/bot.ts'
+import { viewFor } from '../shared/engine.ts'
+import { decideV, editable, legalMoves, moveValue, val, TRADES_A_TURN } from './agent.ts'
+import { gameFromState, handSize, victoryPoints, RES, WIN_POINTS } from './game.ts'
+import { type Net } from './net.ts'
+
+/** what a seat remembers through a game */
+export type Memo = { trades: { turn: number; count: number }; asked: { turn: number; keys: string[] }; trading: boolean }
+export const memo = (trading = true): Memo => ({ trades: { turn: -1, count: 0 }, asked: { turn: -1, keys: [] }, trading })
+
+/** how much better a trade must leave us before we take one offered, or offer one (chance of winning) */
+const TAKE = 0.004
+const OFFER = 0.008
+const OFFERS_A_TURN = 3
+
+const count = (h: Record<string, number>, r: string) => h[r] ?? 0
+
+export function seatMove(net: Net, s: GameState, p: number, m: Memo): Action | null {
+  const ph = s.phase
+  if (ph.kind === 'over') return null
+  if (ph.kind === 'main') {
+    // an offer waiting for our answer
+    const o = s.offers.find((x) => x.from !== p && (x.to === undefined || x.to === p) && !x.accepted.includes(p) && !x.declined.includes(p))
+    if (o) {
+      const no: Action = { type: 'declineOffer', id: o.id }
+      const giveN = RES.reduce((n, r) => n + count(o.give, r), 0)
+      // (requests and wildcards: not for us yet)
+      if (!m.trading || !giveN || o.any || o.counters) return no
+      const g = gameFromState(s)
+      if (RES.some((r, i) => g.players[p].hand[i] < count(o.get, r))) return no
+      if (victoryPoints(g, o.from, false) >= WIN_POINTS - 2) return no
+      const after = editable(g)
+      RES.forEach((r, i) => {
+        const d = count(o.give, r) - count(o.get, r)
+        after.players[p].hand[i] += d
+        after.players[o.from].hand[i] -= d
+      })
+      return val(net, after, p, 0) > val(net, g, p, 0) + TAKE ? { type: 'acceptOffer', id: o.id } : no
+    }
+    // our own offer: settle it, take it back, or wait for the answers
+    const mine = s.offers.find((x) => x.from === p)
+    if (mine) {
+      if (mine.accepted.length) {
+        const g = gameFromState(s)
+        const who = mine.accepted.reduce((a, b) => (victoryPoints(g, b, false) < victoryPoints(g, a, false) ? b : a))
+        return { type: 'confirmTrade', id: mine.id, with: who }
+      }
+      const asked = s.players.map((_, i) => i).filter((i) => i !== p && (mine.to === undefined || i === mine.to))
+      return asked.every((i) => mine.declined.includes(i)) ? { type: 'cancelOffer', id: mine.id } : null
+    }
+  }
+  if (ph.kind === 'discard' ? !(ph.owed[p] > 0) : s.current !== p) return null
+  const { move, v } = decideV(s, p, net, m.trades)
+  if (m.trading && ph.kind === 'main' && !s.offers.length) {
+    if (m.asked.turn !== s.turn) m.asked = { turn: s.turn, keys: [] }
+    if (m.asked.keys.length < OFFERS_A_TURN) {
+      const g = gameFromState(s)
+      const others = g.players.map((_, i) => i).filter((i) => i !== p && handSize(g, i) > 0)
+      let best = v + OFFER
+      let offer: { give: number; n: number; get: number } | null = null
+      if (others.length)
+        for (let give = 0; give < 5; give++)
+          for (const n of [1, 2]) {
+            if (g.players[p].hand[give] < n) continue
+            for (let get = 0; get < 5; get++) {
+              if (get === give || m.asked.keys.includes(`${give}${n}${get}`)) continue
+              const after = editable(g)
+              after.players[p].hand[give] -= n
+              after.players[p].hand[get] += 1
+              const x = val(net, after, p, 0)
+              if (x > best) {
+                best = x
+                offer = { give, n, get }
+              }
+            }
+          }
+      if (offer) {
+        m.asked.keys.push(`${offer.give}${offer.n}${offer.get}`)
+        const hand = (r: number, n: number) => ({ lumber: 0, brick: 0, wool: 0, grain: 0, ore: 0, paper: 0, cloth: 0, coin: 0, [RES[r]]: n })
+        return { type: 'offerTrade', give: hand(offer.give, offer.n), get: hand(offer.get, 1) }
+      }
+    }
+  }
+  if (move.type === 'bankTrade') m.trades = m.trades.turn === s.turn ? { turn: s.turn, count: m.trades.count + 1 } : { turn: s.turn, count: 1 }
+  return move
+}
+
+// ---------------------------------------------------------------- Expert, with the network looking over its shoulder
+
+const expert = brain('expert')
+/** the moves the network may overrule (a player's own choice among the moves train/agent.ts knows) */
+const OWN = new Set(['buildSettlement', 'buildRoad', 'buildCity', 'roll', 'moveRobber', 'buyCard', 'playKnight', 'playRoadBuilding', 'playYearOfPlenty', 'playMonopoly', 'bankTrade', 'endTurn'])
+
+/**
+ * Today's Expert chooses; the network may overrule it. Each move the seat could make instead is judged by the
+ * network, and one is taken in Expert's place only when it looks better by more than `margin` (a chance of
+ * winning). With a wide margin this is Expert itself; as the network learns, the margin can come down.
+ * Trading, discards and steals stay Expert's. `out.swapped` says whether the network overruled this time.
+ */
+export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, margin: number, out?: { swapped: boolean }): Action | null {
+  if (out) out.swapped = false
+  const a = botAction(viewFor(s, p), p, rnd, expert)
+  if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch) return a
+  const g = gameFromState(s)
+  const mine = moveValue(net, s, g, p, a)
+  if (mine === null) return a
+  let moves = legalMoves(g, p)
+  if (m.trades.turn === s.turn && m.trades.count >= TRADES_A_TURN) moves = moves.filter((x) => x.type !== 'bankTrade')
+  let best = mine + margin
+  let move = a
+  for (const b of moves) {
+    const v = moveValue(net, s, g, p, b)
+    if (v !== null && v > best) {
+      best = v
+      move = b
+    }
+  }
+  if (move !== a && out) out.swapped = true
+  if (move.type === 'bankTrade') m.trades = m.trades.turn === s.turn ? { turn: s.turn, count: m.trades.count + 1 } : { turn: s.turn, count: 1 }
+  return move
+}

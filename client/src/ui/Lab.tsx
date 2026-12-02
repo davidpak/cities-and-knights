@@ -18,7 +18,9 @@ type Generation = {
   habits: Habits; heat: Record<string, number>; winVsExpert?: number; winVsExpertLo?: number; winVsExpertHi?: number
 }
 type Live = { step: string; gamesPerSec: number; totalGames: number; positions?: number; generation?: number }
-type Status = { updated: string; phases: PhaseInfo[]; training: null | { generations: Generation[]; live?: Live; machine?: string } }
+/** the league (train/league.ts): Expert with the network looking over its shoulder, a seat against three Experts */
+type LeagueGen = { gen: number; at: string; games: number; positions: number; holdout: number; w: number; n: number; share: number; lo: number; hi: number; kept: boolean; best: boolean }
+type Status = { updated: string; phases: PhaseInfo[]; training: null | { generations: Generation[]; live?: Live; machine?: string }; league?: { generations: LeagueGen[]; live?: Live } }
 
 const SERVER = import.meta.env.VITE_SERVER_URL ?? (import.meta.env.DEV ? `${location.protocol}//${location.hostname}:3001` : location.origin)
 const n0 = new Intl.NumberFormat('en')
@@ -87,6 +89,8 @@ export function Lab() {
         </ol>
       )}
 
+      {status?.league && <League league={status.league} updated={status.updated} />}
+
       <div className="lab-grid">
         <TrainerNow live={status?.training?.live ?? null} machine={status?.training?.machine} updated={status?.training ? status.updated : undefined} />
         <OpeningMap gens={status?.training?.generations ?? []} />
@@ -94,6 +98,30 @@ export function Lab() {
 
       <Training training={status?.training ?? null} />
     </div>
+  )
+}
+
+/** the league: its share of games against three Experts, generation by generation */
+function League({ league, updated }: { league: NonNullable<Status['league']>; updated: string }) {
+  // (drawn with the same chart as the rest: a generation here is "promoted" when it is the best so far)
+  const gens = league.generations.map((g) => ({ ...g, promoted: g.best }) as unknown as Generation)
+  const of = (g: Generation) => g as unknown as LeagueGen
+  const last = league.generations[league.generations.length - 1]
+  const top = league.generations.find((g) => g.best)
+  return (
+    <section className="lab-card lab-training">
+      <h2>Against three Experts</h2>
+      <p className="lab-note">Expert chooses each move and the network overrules it where it sees better. One seat against three of today's Expert, every seat over the same boards and dice, on boards never played before. 25% is level; the band is each match's 90% range.</p>
+      {gens.length > 0 && (
+        <GenChart gens={gens} y={(g) => of(g).share} band={(g) => [of(g).lo, of(g).hi]} ref={{ value: 0.25, label: 'level with Expert' }} fmt={(v) => `${Math.round(v * 100)}%`} domain={[0.15, 0.4]} label="Share of games won against three Experts by generation" />
+      )}
+      <div className="lab-row">
+        <div><b>{top ? `${(top.share * 100).toFixed(1)}%` : '…'}</b><span>best so far{top ? ` (${top.w} of ${top.n})` : ''}</span></div>
+        <div><b>{n0.format(last?.games ?? 0)}</b><span>games learned from</span></div>
+        <div><b>{last ? last.holdout.toFixed(2) : '…'}</b><span>loss on unseen games (1.39 is guessing)</span></div>
+      </div>
+      <p className="lab-note">{league.live?.step ? `${league.live.step} · ` : ''}last report {new Date(updated).toLocaleString()}</p>
+    </section>
   )
 }
 

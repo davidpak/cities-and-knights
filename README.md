@@ -148,6 +148,34 @@ The rule for a bot's choice: weigh every option the rules allow by the position 
 towns make, who we'd hold back), and take the best. Nothing is picked at random above Easy, and a card that would
 do nothing is kept.
 
+### Training
+
+`npm run train` trains a player and measures it, generation after generation, until stopped (started again, it
+carries on). It needs Rust (`cargo`) as well as Node. Everything is played on the real engine, trades included.
+
+The player being trained is Expert with a network looking over its shoulder: Expert chooses each move, the network
+judges every move the seat could make instead (its chance of winning from the position after it), and overrules
+Expert only where one looks better by a clear margin. So it starts level with Expert, and whatever the network
+learns can only show by beating it. (A network playing alone, taught the same way, wins about 1% at this scale: it
+has never seen what its own mistakes cost. That is the route `sim/src/bin/train.rs` takes, with self-play in the
+fast simulator; it needs far more games.)
+
+- **Generation 0** watches Expert: thousands of Expert games, each position kept with who went on to win.
+- **Each generation after** plays the trained player in one to four seats with Expert in the rest. Now and then
+  the network's favourite move is tried even where it isn't sure: that is how it finds out whether it was right.
+- **Learning** (`sim/src/bin/learn.rs`) sees every position turned and mirrored at random (the board's twelve
+  symmetries, `sim/symmetry.json`), and stops as soon as it stops getting better at games held back from it.
+- **Measuring** (`train/vs-expert.ts`): one seat against three Experts, every seat over the same boards and dice, on
+  boards never played before. 25% is level. With the network switched off the same seat reads 24.1% of 1,600 games,
+  so the measure is fair.
+
+`sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. With
+`LAB_URL` (the site's address) and `LAB_TOKEN` set, each generation also shows on the site's `/lab` page.
+
+Two things measured on the way, worth knowing: an Expert that never trades with the other players wins 14.5% against
+three that do (so a player that can't trade starts ten points down), and a network given three passes over 1,500
+games without the symmetries learned those boards by heart and predicted new games worse than guessing.
+
 ## Layout
 
 | Folder | What's in it |

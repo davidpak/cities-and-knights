@@ -3,17 +3,21 @@
  * Four-player games, the network in one seat and Expert in the other three, the network's seat rotated over the
  * same board/dice seeds so every seat is played once. Games run across several Node processes.
  *
- *   npx tsx train/vs-expert.ts <net> [games=400] [seed=424242] [workers]
+ *   npx tsx train/vs-expert.ts <net> [games=400] [seed=424242] [workers] [trade|notrade|guided:0.05]
+ *
+ * The network trades with the other players too (train/seat.ts); `notrade` has it turn every offer down.
+ * `guided:m` seats Expert with the network looking over its shoulder: overruled when the network sees a move
+ * better by more than m.
  *
  * Prints a JSON line to stdout: {"w":wins,"n":games,"share":s,"lo":lo90,"hi":hi90,"unfinished":u}. train.rs reads it.
  */
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { availableParallelism } from 'node:os'
-import { apply, newGame, viewFor, type GameState, type Action } from '../shared/engine.ts'
+import { apply, newGame, viewFor, type GameState } from '../shared/engine.ts'
 import { botAction, brain } from '../shared/bot.ts'
 import { loadNet, type Net } from './net.ts'
-import { decide } from './agent.ts'
+import { guidedMove, memo, seatMove } from './seat.ts'
 
 const PLAYERS = 4
 
@@ -30,47 +34,23 @@ function mulberry(seed: number): () => number {
 
 const expert = brain('expert')
 
-/** is an open trade offer waiting for player p to answer? (engine's own rule, so we decline exactly when we may) */
-const offerFor = (s: GameState, p: number) =>
-  s.phase.kind === 'main' && s.offers.some((o) => o.from !== p && (o.to === undefined || o.to === p) && !o.accepted.includes(p) && !o.declined.includes(p))
-
-/** is it the network seat's move now (the current player, or the one owing a discard)? */
-function netToMove(s: GameState, p: number): boolean {
-  if (s.phase.kind === 'over') return false
-  if (s.phase.kind === 'discard') return (s.phase.owed[p] ?? 0) > 0
-  return s.current === p
-}
-
-/** the network seat's action, or null when it has nothing to do (so the poll moves on to another seat) */
-function netMove(net: Net, s: GameState, p: number, trades: { turn: number; count: number }): Action | null {
-  // the network doesn't trade with other players (not in the simulator); it turns offers down
-  if (offerFor(s, p)) return { type: 'declineOffer' }
-  if (!netToMove(s, p)) return null
-  return decide(s, p, net, trades)
-}
-
 /**
  * one game: the network plays turn-position `champPos`, Expert plays the rest. Every seat is polled each step and
  * the first with something to do acts (so trade offers get answered), exactly as shared/tourney.ts drives bots.
  * Returns the winner, or -1 if it ran too long.
  */
-function playGame(net: Net, seed: number, champPos: number): number {
+function playGame(net: Net, seed: number, champPos: number, mode: string): number {
   const seats = Array.from({ length: PLAYERS }, (_, i) => ({ id: `s${i}`, name: `s${i}` }))
   let s: GameState = newGame(seats, seed)
   const rnd = mulberry(seed * 131 + champPos * 2654435761)
-  const trades = { turn: -1, count: 0 }
+  const m = memo(mode !== 'notrade')
+  const margin = mode.startsWith('guided') ? Number(mode.split(':')[1] ?? 0.05) : -1
+  const mine = mulberry(seed * 977 + champPos)
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
     for (let p = 0; p < PLAYERS && !moved; p++) {
-      const a = p === champPos ? netMove(net, s, p, trades) : botAction(viewFor(s, p), p, rnd, expert)
+      const a = p === champPos ? (margin >= 0 ? guidedMove(net, s, p, mine, m, margin) : seatMove(net, s, p, m)) : botAction(viewFor(s, p), p, rnd, expert)
       if (!a) continue
-      if (a.type === 'bankTrade') {
-        if (trades.turn === s.turn) trades.count++
-        else {
-          trades.turn = s.turn
-          trades.count = 1
-        }
-      }
       const r = apply(s, p, a)
       if (!r.ok && a.type === 'snatch') continue
       if (!r.ok) return -1 // a refused move: give up on this game rather than skew the measurement
@@ -90,14 +70,14 @@ function playGame(net: Net, seed: number, champPos: number): number {
 }
 
 /** play groups [start, end): each seed played PLAYERS times, the champion's seat rotated */
-function playGroups(net: Net, baseSeed: number, start: number, end: number): { w: number; n: number; unfinished: number } {
+function playGroups(net: Net, baseSeed: number, start: number, end: number, mode: string): { w: number; n: number; unfinished: number } {
   let w = 0
   let n = 0
   let unfinished = 0
   for (let k = start; k < end; k++) {
     const seed = (baseSeed + k * 7919) | 0
     for (let rot = 0; rot < PLAYERS; rot++) {
-      const winner = playGame(net, seed, rot)
+      const winner = playGame(net, seed, rot, mode)
       n++
       if (winner === rot) w++
       else if (winner < 0) unfinished++
@@ -119,10 +99,10 @@ const self = fileURLToPath(import.meta.url)
 const workerFlag = process.argv[2] === '--worker'
 
 if (workerFlag) {
-  // worker: --worker <net> <base> <start> <end>
-  const [, , , netPath, base, start, end] = process.argv
+  // worker: --worker <net> <base> <start> <end> <trading>
+  const [, , , netPath, base, start, end, trading] = process.argv
   const net = loadNet(netPath)
-  const r = playGroups(net, Number(base), Number(start), Number(end))
+  const r = playGroups(net, Number(base), Number(start), Number(end), trading ?? 'trade')
   process.send!(r)
   process.exit(0)
 } else {
@@ -131,6 +111,7 @@ if (workerFlag) {
   const baseSeed = Number(process.argv[4] ?? 424242)
   const groups = Math.max(1, Math.floor(games / PLAYERS))
   const workers = Math.max(1, Math.min(Number(process.argv[5] ?? Math.min(availableParallelism(), 8)), groups))
+  const trading = process.argv[6] ?? 'trade'
 
   const run = async () => {
     const per = Math.ceil(groups / workers)
@@ -141,7 +122,7 @@ if (workerFlag) {
       if (start >= end) break
       jobs.push(
         new Promise((resolve, reject) => {
-          const child = fork(self, ['--worker', netPath, String(baseSeed), String(start), String(end)], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+          const child = fork(self, ['--worker', netPath, String(baseSeed), String(start), String(end), trading], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
           child.on('message', (m) => resolve(m as { w: number; n: number; unfinished: number }))
           child.on('error', reject)
           child.on('exit', (code) => { if (code !== 0) reject(new Error(`worker exited ${code}`)) })

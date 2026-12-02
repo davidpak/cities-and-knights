@@ -1,0 +1,180 @@
+/**
+ * Training, left to run: `npx tsx train/league.ts` (stop it any time; started again, it carries on where it was).
+ *
+ * The player being trained is today's Expert with a network looking over its shoulder (train/seat.ts): Expert
+ * chooses, and the network overrules it only where it sees a move clearly better. So it starts level with Expert,
+ * and each thing the network learns can only be shown by beating it.
+ *
+ * Generation 0 learns from Expert alone: thousands of Expert games on the real engine, each position kept with who
+ * went on to win (and a few moves made at random, to see what the others lead to). Every generation after that:
+ *   1. play: the trained player sits in one to four seats, Expert in the rest; now and then the network's favourite
+ *      move is tried even where it isn't sure, which is how it finds out whether it was right
+ *   2. learn: the network trains on the newest games (a window of recent generations, and always generation 0's),
+ *      each position turned and mirrored, for as long as it keeps getting better at games held back from it
+ *   3. measure: one seat against three Experts, every seat over the same boards and dice, on boards never played
+ *      before. A fair share is 25%.
+ *   4. keep it, unless it is clearly worse than the best so far
+ * The best network so far is always `best.net`. With LAB_URL and LAB_TOKEN set, each generation goes to the lab.
+ *
+ *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 4000 (each generation after)
+ *   --eval 1600   --window 8   --explore 0.03   --margin 0.05   --gens 1000   --workers (all cores)
+ */
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = resolve(here, '..')
+
+function flag(name: string, fallback: string): string {
+  const i = process.argv.indexOf(`--${name}`)
+  return i > 0 ? process.argv[i + 1] : fallback
+}
+const dir = resolve(root, flag('dir', 'sim/runs/league'))
+const FIRST = Number(flag('first', '20000'))
+const GAMES = Number(flag('games', '4000'))
+const EVAL = Number(flag('eval', '1600'))
+const WINDOW = Number(flag('window', '8'))
+const EXPLORE = flag('explore', '0.03')
+const MARGIN = flag('margin', '0.05')
+const GENS = Number(flag('gens', '1000'))
+const WORKERS = flag('workers', String(availableParallelism()))
+
+type Gen = {
+  gen: number
+  at: string
+  /** games and positions learned from, so far */
+  games: number
+  positions: number
+  loss: number
+  /** how well it predicts games held back from it (1.386 is guessing) */
+  holdout: number
+  /** against three Experts: games won, played, the share and its 90% range */
+  w: number
+  n: number
+  share: number
+  lo: number
+  hi: number
+  kept: boolean
+  best: boolean
+  /** in its own training games: wins for each fair win (1 is level with the table it sat at) */
+  atTable: number | null
+  gamesPerSec: number
+}
+type State = { gens: Gen[] }
+
+const statePath = join(dir, 'league.json')
+const file = (name: string) => join(dir, name)
+const load = (): State => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { gens: [] })
+function save(s: State) {
+  writeFileSync(statePath + '.tmp', JSON.stringify(s, null, 1))
+  renameSync(statePath + '.tmp', statePath)
+}
+
+/** run a step of ours, and read the JSON line it ends with */
+function run(cmd: string, args: string[], cwd: string): Record<string, number> {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 26, shell: process.platform === 'win32' })
+  if (r.status !== 0) throw new Error(`${cmd} ${args.slice(0, 4).join(' ')} failed`)
+  const line = r.stdout.trim().split('\n').reverse().find((l) => l.trim().startsWith('{'))
+  if (!line) throw new Error(`${cmd}: no result`)
+  return JSON.parse(line)
+}
+const tsx = (script: string, args: string[]) => run(process.execPath, ['--import', 'tsx', join(here, script), ...args], root)
+const learn = (args: string[]) => run('cargo', ['run', '--release', '--quiet', '--bin', 'learn', '--', ...args], join(root, 'sim'))
+
+/** a share of four-player games won, as a rating gap over the other three (Bradley-Terry, on the chess scale) */
+const rating = (share: number) => {
+  const s = Math.min(Math.max(share, 0.001), 0.999)
+  return 400 * Math.log10((3 * s) / (1 - s))
+}
+
+async function report(s: State, step: string, rate: number) {
+  const url = process.env.LAB_URL
+  if (!url) return
+  const last = s.gens[s.gens.length - 1]
+  const body = {
+    league: {
+      generations: s.gens,
+      live: { step, gamesPerSec: rate, totalGames: last?.games ?? 0, positions: last?.positions ?? 0, generation: s.gens.length },
+    },
+  }
+  try {
+    // (the lab keeps one status: ours goes in beside whatever is there)
+    const now = await (await fetch(`${url}/api/lab`)).json().catch(() => ({}))
+    const res = await fetch(`${url}/api/lab`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.LAB_TOKEN ?? ''}` }, body: JSON.stringify({ ...now, ...body }) })
+    if (!res.ok) console.error(`(lab report failed: ${res.status})`)
+  } catch (e) {
+    console.error(`(lab report failed: ${e})`)
+  }
+}
+
+async function main() {
+  mkdirSync(dir, { recursive: true })
+  const s = load()
+  console.log(`league in ${dir}: ${s.gens.length} generations so far, ${WORKERS} workers`)
+  for (let k = 0; k < GENS; k++) {
+    const gen = s.gens.length
+    const prev = s.gens[gen - 1]
+    const data = file(`g${gen}.bin`)
+    const cand = file(`g${gen}.net`)
+    const latest = file('latest.net')
+    // ---- 1. play
+    const n = gen === 0 ? FIRST : GAMES
+    await report(s, gen === 0 ? `Generation 0: ${n} games between Experts` : `Generation ${gen}: ${n} games, the trained player among Experts`, prev?.gamesPerSec ?? 0)
+    const played = tsx('games.ts', [data, String(n), String(1000003 * (gen + 1)), '--explore', EXPLORE, '--workers', WORKERS, '--keep', '40', ...(gen === 0 ? [] : ['--net', latest, '--seats', 'mix', '--guided', MARGIN])])
+    console.log(`gen ${gen}: ${played.games} games in ${played.secs.toFixed(0)}s (${played.gamesPerSec.toFixed(1)}/s), ${played.samples} positions${gen ? `, the trained player won ${played.netWins} where ${played.netFair.toFixed(0)} was its fair share` : ''}`)
+    // ---- 2. learn (the newest file last: part of it is held back to test on)
+    await report(s, `Generation ${gen}: learning`, played.gamesPerSec)
+    const from = Math.max(1, gen - WINDOW + 1)
+    const files = [file('g0.bin'), ...Array.from({ length: Math.max(0, gen - from + 1) }, (_, i) => file(`g${from + i}.bin`))].filter((f, i, a) => existsSync(f) && a.indexOf(f) === i)
+    const learned = learn(['--data', files.join(','), '--out', cand, ...(gen === 0 ? [] : ['--from', latest, '--epochs', '3', '--lr', '0.0001'])])
+    console.log(`  learned from ${learned.samples} positions: loss on unseen games ${learned.holdoutBefore.toFixed(3)} -> ${learned.holdout.toFixed(3)}`)
+    // ---- 3. measure, on boards kept for this generation alone
+    await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)
+    const m = tsx('vs-expert.ts', [cand, String(EVAL), String(424242 + gen * 100003), WORKERS, `guided:${MARGIN}`])
+    // ---- 4. keep it unless it is clearly worse than the best (its whole range below the best's share)
+    const top = s.gens.filter((g) => g.best).pop()
+    const kept = !top || m.hi >= top.share
+    const best = !top || m.share > top.share
+    if (kept) copyFileSync(cand, latest)
+    if (best) copyFileSync(cand, file('best.net'))
+    if (best) for (const g of s.gens) g.best = false
+    console.log(`  against three Experts: ${m.w}/${m.n} = ${(m.share * 100).toFixed(1)}% (90%: ${(m.lo * 100).toFixed(1)}–${(m.hi * 100).toFixed(1)})${best ? ' · the best so far' : kept ? '' : ' · set aside'}`)
+    s.gens.push({
+      gen,
+      at: new Date().toISOString(),
+      games: (prev?.games ?? 0) + played.games,
+      positions: (prev?.positions ?? 0) + played.samples,
+      loss: learned.loss,
+      holdout: learned.holdout,
+      w: m.w,
+      n: m.n,
+      share: m.share,
+      lo: m.lo,
+      hi: m.hi,
+      kept,
+      best,
+      atTable: gen && played.netFair ? played.netWins / played.netFair : null,
+      gamesPerSec: played.gamesPerSec,
+    })
+    save(s)
+    // (old games and networks no longer learned from: gone, but generation 0's stay)
+    const old = gen - WINDOW
+    if (old >= 1) {
+      rmSync(file(`g${old}.bin`), { force: true })
+      if (!s.gens[old].best) rmSync(file(`g${old}.net`), { force: true })
+    }
+    await report(s, `Generation ${gen} done: ${(m.share * 100).toFixed(1)}% against three Experts (rating ${rating(m.share) >= 0 ? '+' : ''}${rating(m.share).toFixed(0)})`, played.gamesPerSec)
+  }
+}
+
+if (process.argv[1]?.endsWith('league.ts')) {
+  // (cargo builds the learner once, up front, so a build error shows before an hour of games)
+  execFileSync('cargo', ['build', '--release', '--quiet', '--bin', 'learn'], { cwd: join(root, 'sim'), stdio: 'inherit', shell: process.platform === 'win32' })
+  main().catch((e) => {
+    console.error(e)
+    process.exit(1)
+  })
+}

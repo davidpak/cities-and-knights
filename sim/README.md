@@ -30,3 +30,10 @@ Whole games with random legal moves: about 3,400 games a second on one thread (2
 
 `topo.json` is the board's layout and the rules' fixed sets, written from the game's own code:
 `npx tsx sim/export-topo.ts`.
+
+## Learning from games played elsewhere
+
+`cargo run --release --bin learn -- --data a.bin,b.bin --out next.net [--from best.net]` trains a network on
+positions written by `train/games.ts` (games on the real engine). `npm run train` drives it; see the main README.
+`symmetry.json` is the board's twelve symmetries as maps over the network's inputs, written and checked against
+the encoder by `npx tsx sim/export-symmetry.ts`.

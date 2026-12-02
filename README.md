@@ -192,7 +192,9 @@ card. A game is a few kilobytes.
 - **`npx tsx train/encode-games.ts out.bin g*.games.jsonl.gz`** rebuilds the positions to learn from out of the
   records, so when what the network sees changes, the games needn't be played again.
 
-`sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. With
+`sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. The best one
+trained so far is kept in the repo as `train/best.net`: against three Experts it wins 27.9% of 3,200 games on boards
+set apart from the ones it was chosen on (`npx tsx train/vs-expert.ts train/best.net 3200 77000077 4 guided:0.03`). With
 `LAB_URL` (the site's address) and `LAB_TOKEN` set, each generation also shows on the site's `/lab` page.
 
 Two things measured on the way, worth knowing: an Expert that never trades with the other players wins 14.5% against

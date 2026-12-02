@@ -8,8 +8,8 @@
  * For each kind of move, three columns: when the player chose it themselves, when it was a move picked at random
  * (training games try those to see what they lead to), and when it was the network's favourite tried against
  * Expert's choice. Each shows how many player-games made such a move, how often they won, and the lift: wins above
- * what the network expected before the move, with a 95% range. Moves by one player in one game count once together
- * (they share an ending), so the ranges are honest about that.
+ * what the network expected before the move, with a 95% range. Moves by one player in one game share an ending,
+ * and the ranges allow for that.
  *
  * Base game only for now (the network reads base-game positions).
  */
@@ -93,10 +93,11 @@ function kind(before: GameState, g: Game, p: number, a: Action, after: GameState
   }
 }
 
-/** per kind and mark: player-games, wins, and the lift's sum and sum of squares */
-type Row = { n: number; won: number; lift: number; sq: number }
+/** per kind and mark: player-games, moves, moves by the eventual winner, the lift summed over moves, and what the
+ *  range needs (moves by one player in one game share an ending, so they are summed as one before squaring) */
+type Row = { n: number; moves: number; won: number; lift: number; ss: number; sn: number; nn: number }
 type Table = Record<string, [Row, Row, Row]>
-const row = (): Row => ({ n: 0, won: 0, lift: 0, sq: 0 })
+const row = (): Row => ({ n: 0, moves: 0, won: 0, lift: 0, ss: 0, sn: 0, nn: 0 })
 
 function study(net: ReturnType<typeof loadNet>, recs: GameRecord[]): { table: Table; games: number; failed: number } {
   const table: Table = {}
@@ -130,11 +131,13 @@ function study(net: ReturnType<typeof loadNet>, recs: GameRecord[]): { table: Ta
     for (const [key, c] of here) {
       const [k, mark, p] = key.split('|')
       const r = ((table[k] ??= [row(), row(), row()])[Number(mark)] ??= row())
-      const lift = c.lift / c.n
       r.n++
-      r.won += rec.winner === Number(p) ? 1 : 0
-      r.lift += lift
-      r.sq += lift * lift
+      r.moves += c.n
+      r.won += rec.winner === Number(p) ? c.n : 0
+      r.lift += c.lift
+      r.ss += c.lift * c.lift
+      r.sn += c.lift * c.n
+      r.nn += c.n * c.n
     }
   }
   return { table, games, failed }
@@ -178,15 +181,15 @@ if (process.argv[2] === '--worker') {
     for (const part of parts)
       for (const [k, rows] of Object.entries(part.table)) {
         const t = (table[k] ??= [row(), row(), row()])
-        rows.forEach((r, i) => r && ((t[i].n += r.n), (t[i].won += r.won), (t[i].lift += r.lift), (t[i].sq += r.sq)))
+        rows.forEach((r, i) => r && (Object.keys(r) as (keyof Row)[]).forEach((f) => (t[i][f] += r[f])))
       }
     const games = parts.reduce((n, x) => n + x.games, 0)
     const failed = parts.reduce((n, x) => n + x.failed, 0)
     const cell = (r: Row) => {
       if (r.n < min) return null
-      const mean = r.lift / r.n
-      const se = Math.sqrt(Math.max(r.sq / r.n - mean * mean, 0) / r.n)
-      return { n: r.n, won: r.won / r.n, lift: mean, lo: mean - 1.96 * se, hi: mean + 1.96 * se }
+      const mean = r.lift / r.moves
+      const se = Math.sqrt(Math.max(r.ss - 2 * mean * r.sn + mean * mean * r.nn, 0)) / r.moves
+      return { n: r.n, moves: r.moves, won: r.won / r.moves, lift: mean, lo: mean - 1.96 * se, hi: mean + 1.96 * se }
     }
     const out = Object.entries(table)
       .map(([k, rows]) => ({ kind: k, chosen: cell(rows[0]), random: cell(rows[1]), favourite: cell(rows[2]) }))

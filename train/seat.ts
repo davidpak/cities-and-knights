@@ -8,7 +8,7 @@
  */
 import { type Action, type GameState } from '../shared/engine.ts'
 import { botAction, brain } from '../shared/bot.ts'
-import { viewFor } from '../shared/engine.ts'
+import { apply, viewFor } from '../shared/engine.ts'
 import { decideV, editable, legalMoves, moveValue, val, TRADES_A_TURN } from './agent.ts'
 import { gameFromState, handSize, victoryPoints, RES, WIN_POINTS } from './game.ts'
 import { type Net } from './net.ts'
@@ -100,28 +100,79 @@ const expert = brain('expert')
 /** the moves the network may overrule (a player's own choice among the moves train/agent.ts knows) */
 const OWN = new Set(['buildSettlement', 'buildRoad', 'buildCity', 'roll', 'moveRobber', 'buyCard', 'playKnight', 'playRoadBuilding', 'playYearOfPlenty', 'playMonopoly', 'bankTrade', 'endTurn'])
 
+/** the moves in a turn that wait on someone else, or on a moment (a rehearsal of the turn stops short of them) */
+const WAITS = new Set(['offerTrade', 'cancelOffer', 'confirmTrade', 'acceptOffer', 'declineOffer', 'counter', 'snatch', 'catch', 'payback'])
+
+/** the table once p's turn is done, Expert playing the rest of it after move `a` (null if the engine refuses `a`) */
+function turnOut(s0: GameState, p: number, a: Action): GameState | null {
+  const first = apply(s0, p, a)
+  if (!first.ok) return null
+  let s = first.state
+  for (let i = 0; i < 16 && a.type !== 'endTurn' && s.phase.kind !== 'over' && s.current === p; i++) {
+    let b = botAction(viewFor(s, p), p, () => 0.5, expert)
+    if (!b || WAITS.has(b.type)) {
+      if (s.phase.kind !== 'main') break
+      b = { type: 'endTurn' }
+    }
+    const r = apply(s, p, b)
+    if (!r.ok) break
+    s = r.state
+    if (b.type === 'endTurn') break
+  }
+  return s
+}
+
+/** how that table looks to p. A card bought on the way is counted, its kind not shown: the rehearsal drew it, but
+ *  the player couldn't know which it would be. */
+function outValue(net: Net, s: GameState, p: number, turn: number): number {
+  const g = gameFromState(s)
+  const fresh = g.players[p].cards.filter((c) => c[1] === turn).length
+  if (fresh && g.phase.kind !== 'over') {
+    g.players[p] = { ...g.players[p], cards: g.players[p].cards.filter((c) => c[1] !== turn) }
+    g.pileLen += fresh
+  }
+  return val(net, g, p, fresh)
+}
+
 /**
  * Today's Expert chooses; the network may overrule it. Each move the seat could make instead is judged by the
- * network, and one is taken in Expert's place only when it looks better by more than `margin` (a chance of
- * winning). With a wide margin this is Expert itself; as the network learns, the margin can come down.
- * Trading, discards and steals stay Expert's. `out.swapped` says whether the network overruled this time.
+ * network, and those that look better than Expert's by more than `margin` (a chance of winning) are put to a
+ * second test: the turn is rehearsed to its end both ways, Expert playing out the rest, and the two tables that
+ * leaves are compared. (Judged straight after the move, ending the turn with cards in hand looked as good as
+ * building with them: the network knows the end of a turn best, so that is where the comparison is made.)
+ * A move is taken in Expert's place only when it wins that comparison by the margin too. With a wide margin this
+ * is Expert itself; as the network learns, the margin can come down.
+ * Trading, discards, steals and the moment to roll stay Expert's. `out.swapped` says whether the network overruled.
  */
 export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, margin: number, out?: { swapped: boolean }): Action | null {
   if (out) out.swapped = false
   const a = botAction(viewFor(s, p), p, rnd, expert)
-  if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch) return a
+  if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch || s.phase.kind === 'roll') return a
   const g = gameFromState(s)
   const mine = moveValue(net, s, g, p, a)
   if (mine === null) return a
   let moves = legalMoves(g, p)
   if (m.trades.turn === s.turn && m.trades.count >= TRADES_A_TURN) moves = moves.filter((x) => x.type !== 'bankTrade')
-  let best = mine + margin
-  let move = a
+  // the first test: better at a glance, by the margin (the best three go on)
+  const key = JSON.stringify(a)
+  const better: { b: Action; v: number }[] = []
   for (const b of moves) {
+    if (JSON.stringify(b) === key) continue
     const v = moveValue(net, s, g, p, b)
-    if (v !== null && v > best) {
-      best = v
-      move = b
+    if (v !== null && v > mine + margin) better.push({ b, v })
+  }
+  let move = a
+  if (better.length) {
+    // the second: the turn rehearsed to its end, both ways
+    const mineOut = turnOut(s, p, a)
+    let best = (mineOut ? outValue(net, mineOut, p, s.turn) : mine) + margin
+    for (const { b } of better.sort((x, y) => y.v - x.v).slice(0, 3)) {
+      const o = turnOut(s, p, b)
+      const v = o ? outValue(net, o, p, s.turn) : -1
+      if (v > best) {
+        best = v
+        move = b
+      }
     }
   }
   if (move !== a && out) out.swapped = true

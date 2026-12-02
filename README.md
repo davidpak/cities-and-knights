@@ -155,7 +155,8 @@ carries on). It needs Rust (`cargo`) as well as Node. Everything is played on th
 
 The player being trained is Expert with a network looking over its shoulder: Expert chooses each move, the network
 judges every move the seat could make instead (its chance of winning from the position after it), and overrules
-Expert only where one looks better by a clear margin. So it starts level with Expert, and whatever the network
+Expert only where one looks better by a clear margin twice: at a glance, and again with the turn rehearsed to its
+end both ways (Expert playing out the rest), where the network knows positions best. So it starts level with Expert, and whatever the network
 learns can only show by beating it. (A network playing alone, taught the same way, wins about 1% at this scale: it
 has never seen what its own mistakes cost. That is the route `sim/src/bin/train.rs` takes, with self-play in the
 fast simulator; it needs far more games.)

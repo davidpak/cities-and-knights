@@ -166,6 +166,10 @@ fast simulator; it needs far more games.)
   the network's favourite move is tried even where it isn't sure: that is how it finds out whether it was right.
 - **Learning** (`sim/src/bin/learn.rs`) sees every position turned and mirrored at random (the board's twelve
   symmetries, `sim/symmetry.json`), and stops as soon as it stops getting better at games held back from it.
+  It learns towards a blend: who won, and in equal part each seat's share of the final points. A win is one bit a
+  game and mostly dice; the points say how close everyone came. On the same 9,000 games, a network taught who won
+  alone played level with Expert at best (23.5% of 1,600); taught the blend it won 26.4% of 4,800 games on boards
+  it had never seen (90% range 25.3 to 27.4): the first clear step past Expert.
 - **Measuring** (`train/vs-expert.ts`): one seat against three Experts, every seat over the same boards and dice, on
   boards never played before. 25% is level. With the network switched off the same seat reads 24.1% of 1,600 games,
   so the measure is fair.

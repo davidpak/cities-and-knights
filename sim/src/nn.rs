@@ -145,12 +145,13 @@ pub fn softmax(z: &[f32; OUT], players: usize) -> [f32; OUT] {
 }
 
 /// one training example: a position (quantised to bytes, value/255), whose seat won (relative to the one who sees),
-/// and how many played
+/// how many played, and the points each seat finished with (from the one who sees; all zero when not known)
 #[derive(Clone)]
 pub struct Sample {
     pub x: Vec<u8>,
     pub winner: u8,
     pub players: u8,
+    pub pts: [u8; OUT],
 }
 
 pub fn quantise(x: &[f32]) -> Vec<u8> {
@@ -178,6 +179,9 @@ pub fn loss(net: &Net, samples: &[Sample]) -> f32 {
 pub struct Trainer {
     pub lr: f32,
     pub l2: f32,
+    /// how much of what it learns towards is each seat's share of the final points, the rest being who won
+    /// (0: who won alone). A win is one bit a game; the points say how close everyone came.
+    pub soft: f32,
     step: i32,
     g: Net,
     m: Net,
@@ -191,7 +195,7 @@ fn zeros_like(n: &Net) -> Net {
 
 impl Trainer {
     pub fn new(net: &Net, lr: f32) -> Trainer {
-        Trainer { lr, l2: 1e-6, step: 0, g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
+        Trainer { lr, l2: 1e-6, soft: 0., step: 0, g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
     }
 
     /// one step on a batch: returns the mean loss (cross-entropy of who won)
@@ -214,11 +218,15 @@ impl Trainer {
             let z = net.forward_sparse(&mut s);
             let n = smp.players as usize;
             let p = softmax(&z, n);
-            loss -= p[smp.winner as usize].max(1e-7).ln();
+            // what to learn towards: who won, blended with each seat's share of the final points
+            let total: f32 = smp.pts[..n].iter().map(|&v| v as f32).sum();
+            let soft = if total > 0. { self.soft } else { 0. };
             // output layer
             let mut dz = [0f32; OUT];
             for k in 0..n {
-                dz[k] = p[k] - if k == smp.winner as usize { 1. } else { 0. };
+                let t = (1. - soft) * if k == smp.winner as usize { 1. } else { 0. } + if soft > 0. { soft * smp.pts[k] as f32 / total } else { 0. };
+                loss -= t * p[k].max(1e-7).ln();
+                dz[k] = p[k] - t;
             }
             d2.iter_mut().for_each(|x| *x = 0.);
             for k in 0..n {

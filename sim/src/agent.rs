@@ -239,7 +239,7 @@ pub fn play_game(players: usize, seed: i32, seats: &[Seat], explore: f32, record
         habits[i].points = g.victory_points(i, true);
     }
     let samples = match winner {
-        Some(w) => taken.into_iter().map(|(x, p)| Sample { x, winner: ((w + players - p) % players) as u8, players: players as u8 }).collect(),
+        Some(w) => taken.into_iter().map(|(x, p)| Sample { x, winner: ((w + players - p) % players) as u8, players: players as u8, pts: [0; 4] }).collect(),
         None => vec![],
     };
     Played { winner, turns: g.turn, samples, habits, seat_of: g.players.iter().map(|p| p.seat).collect() }

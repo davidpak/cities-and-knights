@@ -10,14 +10,16 @@
  *   1. play: the trained player sits in one to four seats, Expert in the rest; now and then the network's favourite
  *      move is tried even where it isn't sure, which is how it finds out whether it was right
  *   2. learn: the network trains on the newest games (a window of recent generations, and always generation 0's),
- *      each position turned and mirrored, for as long as it keeps getting better at games held back from it
+ *      each position turned and mirrored, for as long as it keeps getting better at games held back from it.
+ *      It learns who won and, in equal part, each seat's share of the final points: a win is one bit a game, the
+ *      points say how close everyone came, and with them it learns several times as much from the same games
  *   3. measure: one seat against three Experts, every seat over the same boards and dice, on boards never played
  *      before. A fair share is 25%.
  *   4. keep it, unless it is clearly worse than the best so far
  * The best network so far is always `best.net`. With LAB_URL and LAB_TOKEN set, each generation goes to the lab.
  *
  *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 4000 (each generation after)
- *   --eval 1600   --window 8   --explore 0.03   --margin 0.05   --gens 1000   --workers (all cores)
+ *   --eval 3200   --window 8   --explore 0.03   --margin 0.03   --points 0.5   --gens 1000   --workers (all cores)
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -35,10 +37,11 @@ function flag(name: string, fallback: string): string {
 const dir = resolve(root, flag('dir', 'sim/runs/league'))
 const FIRST = Number(flag('first', '20000'))
 const GAMES = Number(flag('games', '4000'))
-const EVAL = Number(flag('eval', '1600'))
+const EVAL = Number(flag('eval', '3200'))
 const WINDOW = Number(flag('window', '8'))
 const EXPLORE = flag('explore', '0.03')
-const MARGIN = flag('margin', '0.05')
+const MARGIN = flag('margin', '0.03')
+const POINTS = flag('points', '0.5')
 const GENS = Number(flag('gens', '1000'))
 const WORKERS = flag('workers', String(availableParallelism()))
 
@@ -129,7 +132,7 @@ async function main() {
     await report(s, `Generation ${gen}: learning`, played.gamesPerSec)
     const from = Math.max(1, gen - WINDOW + 1)
     const files = [file('g0.bin'), ...Array.from({ length: Math.max(0, gen - from + 1) }, (_, i) => file(`g${from + i}.bin`))].filter((f, i, a) => existsSync(f) && a.indexOf(f) === i)
-    const learned = learn(['--data', files.join(','), '--out', cand, ...(gen === 0 ? [] : ['--from', latest, '--epochs', '3', '--lr', '0.0001'])])
+    const learned = learn(['--data', files.join(','), '--out', cand, '--points', POINTS, ...(gen === 0 ? [] : ['--from', latest, '--epochs', '3', '--lr', '0.0001'])])
     console.log(`  learned from ${learned.samples} positions: loss on unseen games ${learned.holdoutBefore.toFixed(3)} -> ${learned.holdout.toFixed(3)}`)
     // ---- 3. measure, on boards kept for this generation alone
     await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)

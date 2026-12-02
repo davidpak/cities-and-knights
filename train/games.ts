@@ -4,13 +4,14 @@
  * Now and then a player makes a move at random instead, so the network also sees what the poor moves lead to.
  *
  *   npx tsx train/games.ts <out.bin> [games=1000] [seed=1] [--net file] [--seats 1|2|3|4|mix] [--explore 0.02]
- *                          [--keep 60] [--workers n] [--guided 0.05]
+ *                          [--keep 60] [--workers n] [--guided 0.03]
  *
  * With --guided m the network's seats are Expert with the network looking over its shoulder (train/seat.ts).
  *
  * Beside it goes `<out>.games.jsonl.gz`: every game whole (shared/record.ts), a line each, to play back and study.
  * The file is a run of samples, each FEATURES bytes (the position, quantised), then the winner's seat counted from
- * the one who sees, then the number of players: what sim/src/bin/learn.rs reads.
+ * the one who sees, the number of players, and the points each seat finished with (from the one who sees): what
+ * sim/src/bin/learn.rs reads.
  */
 import { fork } from 'node:child_process'
 import { appendFileSync, closeSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
@@ -18,7 +19,7 @@ import { gzipSync } from 'node:zlib'
 import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { botAction, brain } from '../shared/bot.ts'
-import { apply, glance, type Action, type GameState } from '../shared/engine.ts'
+import { apply, glance, victoryPoints, type Action, type GameState } from '../shared/engine.ts'
 import { closeRecord, dealt, seatOf, startRecord, type GameRecord } from '../shared/record.ts'
 import { legalMoves } from './agent.ts'
 import { encode, FEATURES, quantise } from './encode.ts'
@@ -27,7 +28,7 @@ import { loadNet, type Net } from './net.ts'
 import { guidedMove, memo, seatMove } from './seat.ts'
 
 const PLAYERS = 4
-export const RECORD = FEATURES + 2
+export const RECORD = FEATURES + 6
 
 export function mulberry(seed: number): () => number {
   let a = seed >>> 0
@@ -71,7 +72,7 @@ type Opts = { net: Net | null; seats: string; explore: number; keep: number; gui
 type Taken = { x: Uint8Array; p: number; odd: boolean }
 
 /** one game: its samples, who won, and which seats the network held */
-function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; netSeats: number[]; rec: GameRecord | null } {
+function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; points: number[]; netSeats: number[]; rec: GameRecord | null } {
   const rnd = mulberry(seed * 131 + 7)
   // which seats the network plays
   const netSeats: number[] = []
@@ -117,7 +118,7 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; ne
       }
       const r = apply(s, p, a)
       if (!r.ok && a.type === 'snatch') continue
-      if (!r.ok) return { samples: [], winner: -1, netSeats, rec: null }
+      if (!r.ok) return { samples: [], winner: -1, points: [], netSeats, rec: null }
       rec.steps.push(odd ? [p, a, odd] : [p, a])
       for (const x of positions(s, p, a, r.state)) taken.push({ x, p, odd: odd > 0 })
       s = r.state
@@ -131,10 +132,10 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; ne
         moved = true
       }
     }
-    if (!moved) return { samples: [], winner: -1, netSeats, rec: null }
+    if (!moved) return { samples: [], winner: -1, points: [], netSeats, rec: null }
   }
-  if (s.phase.kind !== 'over') return { samples: [], winner: -1, netSeats, rec: null }
-  return { samples: thin(taken, o.keep, rnd), winner: s.phase.winner, netSeats, rec: closeRecord(rec, s) }
+  if (s.phase.kind !== 'over') return { samples: [], winner: -1, points: [], netSeats, rec: null }
+  return { samples: thin(taken, o.keep, rnd), winner: s.phase.winner, points: s.players.map((_, p) => victoryPoints(s, p)), netSeats, rec: closeRecord(rec, s) }
 }
 
 function flag(name: string, fallback: string): string {
@@ -171,6 +172,7 @@ if (mine && process.argv[2] === '--worker') {
       rec.set(t.x)
       rec[FEATURES] = (g.winner + PLAYERS - t.p) % PLAYERS
       rec[FEATURES + 1] = PLAYERS
+      for (let k = 0; k < PLAYERS; k++) rec[FEATURES + 2 + k] = g.points[(t.p + k) % PLAYERS]
       writeSync(fd, rec)
     }
     tally.samples += g.samples.length

@@ -1,10 +1,12 @@
 //! Learn from games already played (train/games.ts writes them): who went on to win, from each position kept.
 //!
 //!   cargo run --release --bin learn -- --data a.bin,b.bin --out runs/league/next.net [--from runs/league/best.net]
+//!                                      [--points 0.5]
 //!
 //! The last part of the newest file is held back, never learned from: the loss on it says how well the network
 //! predicts games it hasn't seen (1.386 is knowing nothing, in a four-player game). It learns for as long as that
 //! loss keeps falling, and no longer (--epochs is the most passes it may take).
+//! With --points b it learns towards a blend: who won, and (a share b) each seat's part of the final points.
 //! Prints a JSON line: {"samples":n,"steps":s,"loss":l,"holdoutBefore":a,"holdout":b,"secs":t}
 
 use std::time::Instant;
@@ -14,14 +16,15 @@ use tp_sim::Pick;
 
 fn read(path: &str) -> Vec<Sample> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let rec = FEATURES + 2;
+    let rec = FEATURES + 6;
     assert!(bytes.len() % rec == 0, "{path}: not a samples file");
-    bytes.chunks(rec).map(|c| Sample { x: c[..FEATURES].to_vec(), winner: c[FEATURES], players: c[FEATURES + 1] }).collect()
+    bytes.chunks(rec).map(|c| Sample { x: c[..FEATURES].to_vec(), winner: c[FEATURES], players: c[FEATURES + 1], pts: [c[FEATURES + 2], c[FEATURES + 3], c[FEATURES + 4], c[FEATURES + 5]] }).collect()
 }
 
 fn main() {
     let (mut data, mut out, mut from) = (String::new(), String::from("runs/league/next.net"), String::new());
     let (mut hidden, mut epochs, mut lr, mut batch, mut l2, mut hold) = (256usize, 12f32, 3e-4f32, 256usize, 1e-5f32, 0.05f32);
+    let mut points = 0f32;
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i + 1 < v.len() {
@@ -36,6 +39,7 @@ fn main() {
             "--batch" => batch = x.parse().unwrap(),
             "--l2" => l2 = x.parse().unwrap(),
             "--holdout" => hold = x.parse().unwrap(),
+            "--points" => points = x.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
         i += 2;
@@ -57,6 +61,7 @@ fn main() {
     let before = loss(&net, &held);
     let mut trainer = Trainer::new(&net, lr);
     trainer.l2 = l2;
+    trainer.soft = points;
     // Learn until it stops getting better at games it hasn't seen: after each fifth of a pass through the positions
     // the held-back games are tried; the best network so far is the one kept. Three tries in a row without a gain
     // (the rate halved after each) and it stops: beyond that it would be learning these boards by heart.
@@ -65,7 +70,7 @@ fn main() {
     let mut pick = Pick(0x51ED_270B ^ all.len() as u64);
     // (each position is seen turned or mirrored at random, one of the board's twelve symmetries: the same position)
     let syms: Vec<Vec<usize>> = serde_json::from_str(include_str!("../../symmetry.json")).expect("symmetry.json");
-    let mut turned: Vec<Sample> = (0..batch).map(|_| Sample { x: vec![0; FEATURES], winner: 0, players: 4 }).collect();
+    let mut turned: Vec<Sample> = (0..batch).map(|_| Sample { x: vec![0; FEATURES], winner: 0, players: 4, pts: [0; 4] }).collect();
     let (mut sum, mut n) = (0f32, 0usize);
     let (mut best, mut best_loss, mut best_train, mut stale, mut done) = (net.clone(), before, f32::NAN, 0, 0usize);
     for step in 0..steps {
@@ -75,7 +80,7 @@ fn main() {
             for (i, &from) in map.iter().enumerate() {
                 t.x[i] = s.x[from];
             }
-            (t.winner, t.players) = (s.winner, s.players);
+            (t.winner, t.players, t.pts) = (s.winner, s.players, s.pts);
         }
         let b: Vec<&Sample> = turned.iter().collect();
         sum += trainer.train(&mut net, &b);

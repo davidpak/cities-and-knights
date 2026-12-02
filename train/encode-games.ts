@@ -10,8 +10,9 @@ import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { replay, type GameRecord } from '../shared/record.ts'
+import { victoryPoints, type GameState } from '../shared/engine.ts'
+import { mulberry, positions, RECORD, thin } from './games.ts'
 import { FEATURES } from './encode.ts'
-import { mulberry, positions, thin } from './games.ts'
 
 const flag = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -22,7 +23,7 @@ const self = fileURLToPath(import.meta.url)
 if (process.argv[2] === '--worker') {
   const [, , , out, k, n, keep, ...files] = process.argv
   const fd = openSync(out, 'w')
-  const rec = new Uint8Array(FEATURES + 2)
+  const rec = new Uint8Array(RECORD)
   const tally = { games: 0, samples: 0, failed: 0 }
   let i = 0
   for (const f of files)
@@ -31,8 +32,9 @@ if (process.argv[2] === '--worker') {
       const g = JSON.parse(line) as GameRecord
       if (g.mode !== 'base' || g.winner === null) continue
       const taken: { x: Uint8Array; p: number; odd: boolean }[] = []
+      let end: GameState
       try {
-        replay(g, (before, p, a, after, _i, mark) => {
+        end = replay(g, (before, p, a, after, _i, mark) => {
           for (const x of positions(before, p, a, after)) taken.push({ x, p, odd: mark > 0 })
         })
       } catch {
@@ -44,6 +46,7 @@ if (process.argv[2] === '--worker') {
         rec.set(t.x)
         rec[FEATURES] = (g.winner + players - t.p) % players
         rec[FEATURES + 1] = players
+        for (let k = 0; k < 4; k++) rec[FEATURES + 2 + k] = k < players ? victoryPoints(end, (t.p + k) % players) : 0
         writeSync(fd, rec)
         tally.samples++
       }

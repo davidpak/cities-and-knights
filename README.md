@@ -218,9 +218,46 @@ offered. So
 the league now teaches a new network from nothing each generation, on every game so far. With
 `LAB_URL` (the site's address) and `LAB_TOKEN` set, each generation also shows on the site's `/lab` page.
 
+Where it stands: the base-game player has levelled off at about 57%. A network half as wide again (768 a layer)
+predicts unseen games no better on the same 137,000 (a loss of 1.0526 against 1.0539) for twice the teaching time,
+and a generation of 20,000 more games read 57.5% over two sets of boards where the one before read 57.0%. The
+network playing alone, without Expert to lean on, still wins 34.8%. More of the same will not move it; the next
+step is a different kind of player (one that looks ahead), or the expansion, below.
+
 Two things measured on the way, worth knowing: an Expert that never trades with the other players wins 14.5% against
 three that do (so a player that can't trade starts ten points down), and a network given three passes over 1,500
 games without the symmetries learned those boards by heart and predicted new games worse than guessing.
+
+### Training, the expansion
+
+The same idea for the expansion, in its own files, on the real engine with every rule in play:
+
+- `train/knights.ts`: what the network sees (2,192 numbers from one seat's side of the table: the board, knights,
+  walls, the three tracks, the barbarians, progress cards held) and the moves a seat could make. Moves whose
+  outcome the player can't know (the dice, a card taken unseen) are never rehearsed or overruled.
+- `train/kseat.ts`: the guided seat. Expert chooses; the network overrules it by a margin, with the turn rehearsed
+  both ways, and has a say in offers, answers and discards (`--say margin:answers:offers:discard`).
+- `train/kplay.ts`: games to learn from (kept whole as records too) and the measurement against three Experts.
+- `train/kleague.ts`: a generation in one go: games, a network taught from nothing on every game so far, measured
+  on fresh boards. Results in `sim/runs/knights/league.json`.
+
+```sh
+npx tsx train/ksymmetry.ts                                    # once: the board's symmetries for these inputs
+(cd sim && cargo build --release --bin learn)
+npx tsx train/kleague.ts --gens 1 --say 0.02:0.004:0.008:0.004
+```
+
+Against three Experts, 3,200 games on boards not played before (25% is level):
+
+| Generation | Games learned from | Its own moves only |
+|---|---|---|
+| 0 (Expert's games alone) | 20,000 | 44.1% |
+| 1 | 32,000 | 49.2% |
+| 2 | 44,000 | 51.0% |
+
+With generation 2's network on one more set of boards: 51.0% with a say in its own moves (margin 0.02; 0.01 reads
+the same, 0.035 reads 44.8% and 0.05 reads 40.1%), 56.7% answering offers too, 63.9% making offers of its own,
+66.0% choosing its own discards. As in the base game, trading is where Expert has most to learn.
 
 ## Layout
 

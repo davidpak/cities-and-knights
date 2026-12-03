@@ -10,8 +10,8 @@
  * went on to win (and a few moves made at random, to see what the others lead to). Every generation after that:
  *   1. play: the trained player sits in one to four seats, Expert in the rest; now and then the network's favourite
  *      move is tried even where it isn't sure, which is how it finds out whether it was right
- *   2. learn: a new network is taught from nothing on every game so far, each position turned and mirrored, for
- *      as long as it keeps getting better at games held back from it. (Carrying the last network on with the new
+ *   2. learn: a new network is taught from nothing on every game so far, each position turned and mirrored, eight
+ *      passes on a fixed curve of rates; the one kept is the best at games held back from it. (Carrying the last network on with the new
  *      games added was tried first: after a while it found nothing to improve and handed back the network it was
  *      given. And the games are what it is short of: the same network taught on 97,000 games beat one taught on
  *      the newest 38,000, so none are thrown away.) It learns who won and, in equal part, each seat's share of the
@@ -53,6 +53,10 @@ const SAY = flag('say', '0.01:0.004:0.008:-1:0.004')
 const POINTS = flag('points', '0.5')
 /** the width of the network */
 const HIDDEN = flag('hidden', '512')
+/** how it is taught: the rate up, then down a fixed curve over eight passes, at twice the rate used before and with
+ *  no pull on the weights. (Halving the rate each time the held-back games stopped improving froze it by the
+ *  third pass: the same 117,000 games taught this way predict unseen games at 1.054 where they gave 1.067.) */
+const RECIPE = ['--schedule', 'cosine', '--epochs', flag('passes', '8'), '--lr', flag('lr', '0.0006'), '--l2', '0']
 const GENS = Number(flag('gens', '1000'))
 /** stop once this step of a generation is done (played, learned, m, ref): for running a generation in parts */
 const UNTIL = flag('until', '')
@@ -158,7 +162,7 @@ async function main() {
     await report(s, `Generation ${gen}: learning`, played.gamesPerSec)
     const from = WINDOW > 0 ? Math.max(1, gen - WINDOW + 1) : 1
     const files = [file('g0.bin'), ...Array.from({ length: Math.max(0, gen - from + 1) }, (_, i) => file(`g${from + i}.bin`))].filter((f, i, a) => existsSync(f) && a.indexOf(f) === i)
-    const learned = step('learned', () => learn(['--data', files.join(','), '--out', cand, '--points', POINTS, '--hidden', HIDDEN]))
+    const learned = step('learned', () => learn(['--data', files.join(','), '--out', cand, '--points', POINTS, '--hidden', HIDDEN, ...RECIPE]))
     console.log(`  learned from ${learned.samples} positions in ${(learned.secs / 60).toFixed(0)} min: loss on unseen games ${learned.holdout.toFixed(3)}`)
     // ---- 3. measure, on boards kept for this generation alone
     await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)

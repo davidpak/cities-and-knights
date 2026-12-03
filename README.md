@@ -166,7 +166,8 @@ fast simulator; it needs far more games.)
 - **Each generation after** plays the trained player in one to four seats with Expert in the rest. Now and then
   the network's favourite move is tried even where it isn't sure: that is how it finds out whether it was right.
 - **Learning** (`sim/src/bin/learn.rs`) sees every position turned and mirrored at random (the board's twelve
-  symmetries, `sim/symmetry.json`), and stops as soon as it stops getting better at games held back from it.
+  symmetries, `sim/symmetry.json`), for eight passes on a fixed curve of rates; the network kept is the one that
+  was best at games held back from it.
   It learns towards a blend: who won, and in equal part each seat's share of the final points. A win is one bit a
   game and mostly dice; the points say how close everyone came. On the same 9,000 games, a network taught who won
   alone played level with Expert at best (23.5% of 1,600); taught the blend it won 26.4% of 4,800 games on boards
@@ -194,8 +195,8 @@ card. A game is a few kilobytes.
   records, so when what the network sees changes, the games needn't be played again.
 
 `sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. The best one
-trained so far is kept in the repo as `train/best.net`: against three Experts it wins 48.8% of 3,200 games on boards
-set apart from the ones it was chosen and tuned on (`npx tsx train/vs-expert.ts train/best.net 3200 333000333 4
+trained so far is kept in the repo as `train/best.net`: against three Experts it wins 56.4% of 3,200 games on boards
+set apart from the ones it was chosen and tuned on (`npx tsx train/vs-expert.ts train/best.net 3200 444000444 4
 guided:0.01:0.004:0.008:-1:0.004`). What moved it, in order: learning from final points as well as who won (level with Expert to 28%);
 the margin coming down from 0.03 to 0.02 once 57,000 games were behind it (to 31%); a network twice as wide, 512 a
 layer for 256, taught from nothing with the margin at 0.01 (to 35%); and that network taught on all 97,000 games
@@ -203,7 +204,11 @@ on record and not just the newest 38,000 (to 36%, and clearly better at saying w
 Then, with the same network, giving it a say in more of the seat (on one set of 3,200 boards: 35.5% with a say in
 its own moves alone): answering offers and making its own, each judged by whether the hand after the swap looks
 better than the hand before (to 46.3%), and choosing its own discards (to 48.8%). Trading was where Expert had most
-to learn. What did not: more generations at one setting (ten in a row at 0.03 read 28 to 30%, five at 0.02 read 30 to 32%,
+to learn. Then the teaching itself: the learner used to halve its rate each time the held-back games stopped
+improving, and one noisy check in five was enough to freeze it by the third pass. On a fixed curve (up, then down
+a half-cosine over eight passes, at twice the rate) the same 117,000 games give a network that predicts unseen
+games at a loss of 1.054 where the old way gave 1.067, and wins 56.4% where that one won 48.0% on the same boards.
+What did not: more generations at one setting (ten in a row at 0.03 read 28 to 30%, five at 0.02 read 30 to 32%,
 and by the end the learning step was handing back the network it was given), averaging the weights of several
 generations, two networks' judgements averaged (taught on the same games, they make the same mistakes), 20,000
 more games on top of 97,000 (35.1% where the network before read 36.4%), and letting it call off a swap Expert had

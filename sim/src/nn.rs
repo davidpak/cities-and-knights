@@ -339,7 +339,8 @@ pub struct Trainer {
     /// the gradient. `l2` goes through Adam, which scales each weight's step by how large its gradients usually
     /// are: for a unit that is seldom on they are next to nothing, so the pull to zero is all there is and it
     /// is scaled up to a full step. The unit's weights go to zero and it never comes back: with l2 at 1e-5, 361
-    /// of a 512-wide second layer's units were gone after 75,000 steps.
+    /// of a 512-wide second layer's units were gone after 75,000 steps. (That thinning did no harm by itself:
+    /// with the rate halved on stale checks, l2 off read a little worse on unseen games, 1.080 to 1.077.)
     pub wd: f32,
     step: i32,
     g: Net,

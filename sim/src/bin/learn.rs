@@ -14,11 +14,54 @@ use tp_sim::encode::FEATURES;
 use tp_sim::nn::{loss, Net, Sample, Trainer};
 use tp_sim::Pick;
 
-fn read(path: &str) -> Vec<Sample> {
+const REC: usize = FEATURES + 6;
+
+fn sample(c: &[u8]) -> Sample {
+    Sample { x: c[..FEATURES].to_vec(), winner: c[FEATURES], players: c[FEATURES + 1], pts: [c[FEATURES + 2], c[FEATURES + 3], c[FEATURES + 4], c[FEATURES + 5]] }
+}
+
+/// The positions to learn from, each kept as what is non-zero in it (about one input in eight): a third of the
+/// memory of keeping them whole, which is what decides how many games fit.
+#[derive(Default)]
+struct Store {
+    /// where each position's entries end
+    end: Vec<u64>,
+    idx: Vec<u16>,
+    val: Vec<u8>,
+    /// who won, how many played, each seat's final points
+    rest: Vec<[u8; 6]>,
+}
+
+impl Store {
+    fn len(&self) -> usize {
+        self.rest.len()
+    }
+    fn push(&mut self, c: &[u8]) {
+        for (i, &q) in c[..FEATURES].iter().enumerate() {
+            if q != 0 {
+                self.idx.push(i as u16);
+                self.val.push(q);
+            }
+        }
+        self.end.push(self.idx.len() as u64);
+        self.rest.push(c[FEATURES..REC].try_into().unwrap());
+    }
+    /// position k written into `t`, each input moved to where `to` sends it (a turn or mirror of the board)
+    fn turned(&self, k: usize, to: &[u16], t: &mut Sample) {
+        t.x.fill(0);
+        let from = if k == 0 { 0 } else { self.end[k - 1] as usize };
+        for e in from..self.end[k] as usize {
+            t.x[to[self.idx[e] as usize] as usize] = self.val[e];
+        }
+        let r = self.rest[k];
+        (t.winner, t.players, t.pts) = (r[0], r[1], [r[2], r[3], r[4], r[5]]);
+    }
+}
+
+fn read(path: &str) -> Vec<u8> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let rec = FEATURES + 6;
-    assert!(bytes.len() % rec == 0, "{path}: not a samples file");
-    bytes.chunks(rec).map(|c| Sample { x: c[..FEATURES].to_vec(), winner: c[FEATURES], players: c[FEATURES + 1], pts: [c[FEATURES + 2], c[FEATURES + 3], c[FEATURES + 4], c[FEATURES + 5]] }).collect()
+    assert!(bytes.len() % REC == 0, "{path}: not a samples file");
+    bytes
 }
 
 fn main() {
@@ -49,15 +92,19 @@ fn main() {
     let t0 = Instant::now();
     let files: Vec<&str> = data.split(',').filter(|s| !s.is_empty()).collect();
     assert!(!files.is_empty(), "--data a.bin,b.bin");
-    let mut all: Vec<Sample> = vec![];
+    let mut all = Store::default();
     let mut held: Vec<Sample> = vec![];
     for (k, f) in files.iter().enumerate() {
-        let mut s = read(f);
-        if k + 1 == files.len() {
-            let keep = s.len() - ((s.len() as f32 * hold) as usize).min(s.len());
-            held = s.split_off(keep);
+        let bytes = read(f);
+        let n = bytes.len() / REC;
+        let keep = if k + 1 == files.len() { n - ((n as f32 * hold) as usize).min(n) } else { n };
+        for (i, c) in bytes.chunks(REC).enumerate() {
+            if i < keep {
+                all.push(c);
+            } else {
+                held.push(sample(c));
+            }
         }
-        all.append(&mut s);
     }
     let mut net = if from.is_empty() { Net::new(FEATURES, hidden, hidden, 20261202) } else { Net::load(&from).unwrap_or_else(|e| panic!("{from}: {e}")) };
     let before = loss(&net, &held);
@@ -73,17 +120,24 @@ fn main() {
     let mut pick = Pick(0x51ED_270B ^ all.len() as u64);
     // (each position is seen turned or mirrored at random, one of the board's twelve symmetries: the same position)
     let syms: Vec<Vec<usize>> = serde_json::from_str(include_str!("../../symmetry.json")).expect("symmetry.json");
+    // (a symmetry says where each input of the turned position comes from; kept the other way round, where each goes)
+    let syms: Vec<Vec<u16>> = syms
+        .iter()
+        .map(|map| {
+            let mut to = vec![0u16; FEATURES];
+            for (i, &from) in map.iter().enumerate() {
+                to[from] = i as u16;
+            }
+            to
+        })
+        .collect();
     let mut turned: Vec<Sample> = (0..batch).map(|_| Sample { x: vec![0; FEATURES], winner: 0, players: 4, pts: [0; 4] }).collect();
     let (mut sum, mut n) = (0f32, 0usize);
     let (mut best, mut best_loss, mut best_train, mut stale, mut done) = (net.clone(), before, f32::NAN, 0, 0usize);
     for step in 0..steps {
         for t in turned.iter_mut() {
-            let s = &all[pick.below(all.len())];
-            let map = &syms[pick.below(syms.len())];
-            for (i, &from) in map.iter().enumerate() {
-                t.x[i] = s.x[from];
-            }
-            (t.winner, t.players, t.pts) = (s.winner, s.players, s.pts);
+            let k = pick.below(all.len());
+            all.turned(k, &syms[pick.below(syms.len())], t);
         }
         let b: Vec<&Sample> = turned.iter().collect();
         sum += trainer.train(&mut net, &b);

@@ -195,8 +195,8 @@ card. A game is a few kilobytes.
   records, so when what the network sees changes, the games needn't be played again.
 
 `sim/runs/league/league.json` holds every generation's result and `best.net` the best network so far. The best one
-trained so far is kept in the repo as `train/best.net`: against three Experts it wins 56.4% of 3,200 games on boards
-set apart from the ones it was chosen and tuned on (`npx tsx train/vs-expert.ts train/best.net 3200 444000444 4
+trained so far is kept in the repo as `train/best.net`: against three Experts it wins 57.7% of 3,200 games on boards
+set apart from the ones it was chosen and tuned on (`npx tsx train/vs-expert.ts train/best.net 3200 555000555 4
 guided:0.01:0.004:0.008:-1:0.004`). What moved it, in order: learning from final points as well as who won (level with Expert to 28%);
 the margin coming down from 0.03 to 0.02 once 57,000 games were behind it (to 31%); a network twice as wide, 512 a
 layer for 256, taught from nothing with the margin at 0.01 (to 35%); and that network taught on all 97,000 games
@@ -208,6 +208,8 @@ to learn. Then the teaching itself: the learner used to halve its rate each time
 improving, and one noisy check in five was enough to freeze it by the third pass. On a fixed curve (up, then down
 a half-cosine over eight passes, at twice the rate) the same 117,000 games give a network that predicts unseen
 games at a loss of 1.054 where the old way gave 1.067, and wins 56.4% where that one won 48.0% on the same boards.
+A generation of 20,000 games played that way, trades and all, and learned from with the rest (137,000) added two
+points more: 57.5% over two sets of boards where the one before read 55.5%.
 What did not: more generations at one setting (ten in a row at 0.03 read 28 to 30%, five at 0.02 read 30 to 32%,
 and by the end the learning step was handing back the network it was given), averaging the weights of several
 generations, two networks' judgements averaged (taught on the same games, they make the same mistakes), 20,000

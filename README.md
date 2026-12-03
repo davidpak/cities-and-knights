@@ -255,6 +255,8 @@ Against three Experts, 3,200 games on boards not played before (25% is level):
 | 1 | 32,000 | 49.2% |
 | 2 | 44,000 | 51.0% |
 
+Generation 3, the first played and measured with all of that say (56,000 games): 68.6% (90% range 67.3 to 70.0).
+
 With generation 2's network on one more set of boards: 51.0% with a say in its own moves (margin 0.02; 0.01 reads
 the same, 0.035 reads 44.8% and 0.05 reads 40.1%), 56.7% answering offers too, 63.9% making offers of its own,
 66.0% choosing its own discards. As in the base game, trading is where Expert has most to learn.

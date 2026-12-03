@@ -94,6 +94,30 @@ impl Net {
         out
     }
 
+    /// The same pass, for learning: the sums are taken sixteen abreast (see `dot`), which is several times quicker.
+    /// The logits differ from `forward`'s in the last decimal only (the order the terms are added in).
+    fn forward_wide(&self, s: &mut Scratch) -> [f32; OUT] {
+        let (h1, h2) = (self.h1, self.h2);
+        s.a1.copy_from_slice(&self.b1);
+        for &(i, v) in &s.nz {
+            let row = &self.w1[i * h1..(i + 1) * h1];
+            for (a, w) in s.a1.iter_mut().zip(row) {
+                *a += v * w;
+            }
+        }
+        for a in s.a1.iter_mut() {
+            *a = a.max(0.);
+        }
+        for (j, a2) in s.a2.iter_mut().enumerate() {
+            *a2 = (self.b2[j] + dot(&s.a1, &self.w2[j * h1..(j + 1) * h1])).max(0.);
+        }
+        let mut out = [0f32; OUT];
+        for k in 0..OUT {
+            out[k] = self.b3[k] + dot(&s.a2, &self.w3[k * h2..(k + 1) * h2]);
+        }
+        out
+    }
+
     /// the chance that the one who sees (slot 0) wins, among the n players in the game
     pub fn value(&self, x: &[f32], players: usize, s: &mut Scratch) -> f32 {
         softmax(&self.forward(x, s), players)[0]
@@ -130,6 +154,30 @@ impl Net {
     }
 }
 
+/// A sum of products, kept as sixteen running sums side by side: added one after another (as a plain loop must,
+/// to give the same answer to the last bit) each addition waits for the one before, and that wait is most of the
+/// time a wide layer takes.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    const L: usize = 16;
+    let mut acc = [0f32; L];
+    let (ca, cb) = (a.chunks_exact(L), b.chunks_exact(L));
+    let (ra, rb) = (ca.remainder(), cb.remainder());
+    for (x, y) in ca.zip(cb) {
+        for l in 0..L {
+            acc[l] += x[l] * y[l];
+        }
+    }
+    let mut sum = 0f32;
+    for l in 0..L {
+        sum += acc[l];
+    }
+    for (x, y) in ra.iter().zip(rb) {
+        sum += x * y;
+    }
+    sum
+}
+
 pub fn softmax(z: &[f32; OUT], players: usize) -> [f32; OUT] {
     let m = z[..players].iter().cloned().fold(f32::MIN, f32::max);
     let mut p = [0f32; OUT];
@@ -160,19 +208,29 @@ pub fn quantise(x: &[f32]) -> Vec<u8> {
 
 /// the mean loss (cross-entropy of who won) on samples it hasn't learned from: how well it predicts new games
 pub fn loss(net: &Net, samples: &[Sample]) -> f32 {
-    let mut s = net.scratch();
-    let mut total = 0.;
-    for smp in samples {
-        s.nz.clear();
-        for (i, &q) in smp.x.iter().enumerate() {
-            if q != 0 {
-                s.nz.push((i, q as f32 / 255.));
+    let part = |samples: &[Sample]| {
+        let mut s = net.scratch();
+        let mut total = 0f64;
+        for smp in samples {
+            s.nz.clear();
+            for (i, &q) in smp.x.iter().enumerate() {
+                if q != 0 {
+                    s.nz.push((i, q as f32 / 255.));
+                }
             }
+            let p = softmax(&net.forward_wide(&mut s), smp.players as usize);
+            total -= p[smp.winner as usize].max(1e-7).ln() as f64;
         }
-        let p = softmax(&net.forward_sparse(&mut s), smp.players as usize);
-        total -= p[smp.winner as usize].max(1e-7).ln();
-    }
-    total / samples.len().max(1) as f32
+        total
+    };
+    // (shared between the cores: the parts are added in order, so the answer doesn't depend on timing)
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(samples.len().max(1));
+    let per = samples.len().div_ceil(threads).max(1);
+    let total: f64 = std::thread::scope(|sc| {
+        let hands: Vec<_> = samples.chunks(per).map(|c| sc.spawn(move || part(c))).collect();
+        hands.into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    (total / samples.len().max(1) as f64) as f32
 }
 
 /// the gradient of a run of samples, added into `g`: returns their summed loss
@@ -189,7 +247,7 @@ fn grad(net: &Net, soft_all: f32, batch: &[&Sample], g: &mut Net) -> f32 {
                 s.nz.push((i, q as f32 / 255.));
             }
         }
-        let z = net.forward_sparse(&mut s);
+        let z = net.forward_wide(&mut s);
         let n = smp.players as usize;
         let p = softmax(&z, n);
         // what to learn towards: who won, blended with each seat's share of the final points
@@ -205,10 +263,12 @@ fn grad(net: &Net, soft_all: f32, batch: &[&Sample], g: &mut Net) -> f32 {
         d2.iter_mut().for_each(|x| *x = 0.);
         for k in 0..n {
             g.b3[k] += dz[k];
-            let row = &mut g.w3[k * h2..(k + 1) * h2];
-            for j in 0..h2 {
-                row[j] += dz[k] * s.a2[j];
-                d2[j] += dz[k] * net.w3[k * h2 + j];
+            let dk = dz[k];
+            let grow = &mut g.w3[k * h2..(k + 1) * h2];
+            let wrow = &net.w3[k * h2..(k + 1) * h2];
+            for (((gr, d), a), w) in grow.iter_mut().zip(d2.iter_mut()).zip(&s.a2).zip(wrow) {
+                *gr += dk * a;
+                *d += dk * w;
             }
         }
         // second layer
@@ -221,9 +281,9 @@ fn grad(net: &Net, soft_all: f32, batch: &[&Sample], g: &mut Net) -> f32 {
             g.b2[j] += dj;
             let grow = &mut g.w2[j * h1..(j + 1) * h1];
             let wrow = &net.w2[j * h1..(j + 1) * h1];
-            for i in 0..h1 {
-                grow[i] += dj * s.a1[i];
-                d1[i] += dj * wrow[i];
+            for (((gr, d), a), w) in grow.iter_mut().zip(d1.iter_mut()).zip(&s.a1).zip(wrow) {
+                *gr += dj * a;
+                *d += dj * w;
             }
         }
         // first layer (only the inputs that were on)
@@ -323,27 +383,59 @@ impl Trainer {
         let (b1, b2, eps) = (0.9f32, 0.999f32, 1e-8f32);
         let c1 = 1. - b1.powi(self.step);
         let c2 = 1. - b2.powi(self.step);
-        let scale = 1. / batch.len() as f32;
-        let lr = self.lr;
-        let l2 = self.l2;
-        let upd = |w: &mut Vec<f32>, g: &Vec<f32>, m: &mut Vec<f32>, v: &mut Vec<f32>, sparse: bool| {
-            for i in 0..w.len() {
-                let gi = g[i] * scale + l2 * w[i];
-                // (the first layer: inputs never seen in this batch keep their moments, so they aren't nudged)
-                if sparse && g[i] == 0. {
-                    continue;
-                }
-                m[i] = b1 * m[i] + (1. - b1) * gi;
-                v[i] = b2 * v[i] + (1. - b2) * gi * gi;
-                w[i] -= lr * (m[i] / c1) / ((v[i] / c2).sqrt() + eps);
-            }
-        };
-        upd(&mut net.w1, &self.g.w1, &mut self.m.w1, &mut self.v.w1, true);
-        upd(&mut net.b1, &self.g.b1, &mut self.m.b1, &mut self.v.b1, false);
-        upd(&mut net.w2, &self.g.w2, &mut self.m.w2, &mut self.v.w2, false);
-        upd(&mut net.b2, &self.g.b2, &mut self.m.b2, &mut self.v.b2, false);
-        upd(&mut net.w3, &self.g.w3, &mut self.m.w3, &mut self.v.w3, false);
-        upd(&mut net.b3, &self.g.b3, &mut self.m.b3, &mut self.v.b3, false);
+        let adam = Adam { lr: self.lr, l2: self.l2, scale: 1. / batch.len() as f32, c1, c2, b1, b2, eps };
+        let threads = self.threads.max(1);
+        adam.run(&mut net.w1, &self.g.w1, &mut self.m.w1, &mut self.v.w1, true, threads);
+        adam.run(&mut net.b1, &self.g.b1, &mut self.m.b1, &mut self.v.b1, false, 1);
+        adam.run(&mut net.w2, &self.g.w2, &mut self.m.w2, &mut self.v.w2, false, threads);
+        adam.run(&mut net.b2, &self.g.b2, &mut self.m.b2, &mut self.v.b2, false, 1);
+        adam.run(&mut net.w3, &self.g.w3, &mut self.m.w3, &mut self.v.w3, false, 1);
+        adam.run(&mut net.b3, &self.g.b3, &mut self.m.b3, &mut self.v.b3, false, 1);
         loss / batch.len() as f32
+    }
+}
+
+/// one Adam step's constants
+#[derive(Clone, Copy)]
+struct Adam {
+    lr: f32,
+    l2: f32,
+    scale: f32,
+    c1: f32,
+    c2: f32,
+    b1: f32,
+    b2: f32,
+    eps: f32,
+}
+
+impl Adam {
+    /// the step over one run of weights. `sparse` (the first layer): weights whose gradient is exactly zero (inputs
+    /// not seen in this batch) keep their moments and aren't nudged. Written without a branch, so it is done many
+    /// weights at a time.
+    fn part(self, w: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], sparse: bool) {
+        let Adam { lr, l2, scale, c1, c2, b1, b2, eps } = self;
+        for (((w, &g), m), v) in w.iter_mut().zip(g).zip(m.iter_mut()).zip(v.iter_mut()) {
+            let gi = g * scale + l2 * *w;
+            let mi = b1 * *m + (1. - b1) * gi;
+            let vi = b2 * *v + (1. - b2) * gi * gi;
+            let wi = *w - lr * (mi / c1) / ((vi / c2).sqrt() + eps);
+            let keep = sparse && g == 0.;
+            *m = if keep { *m } else { mi };
+            *v = if keep { *v } else { vi };
+            *w = if keep { *w } else { wi };
+        }
+    }
+
+    /// the same, the weights shared out between threads (each weight's step depends on nothing but itself)
+    fn run(self, w: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], sparse: bool, threads: usize) {
+        if threads <= 1 || w.len() < 1 << 16 {
+            return self.part(w, g, m, v, sparse);
+        }
+        let per = w.len().div_ceil(threads);
+        std::thread::scope(|sc| {
+            for (((w, g), m), v) in w.chunks_mut(per).zip(g.chunks(per)).zip(m.chunks_mut(per)).zip(v.chunks_mut(per)) {
+                sc.spawn(move || self.part(w, g, m, v, sparse));
+            }
+        });
     }
 }

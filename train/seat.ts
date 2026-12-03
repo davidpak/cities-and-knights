@@ -14,7 +14,7 @@ import { gameFromState, handSize, victoryPoints, RES, WIN_POINTS } from './game.
 import { type Net } from './net.ts'
 
 /** what a seat remembers through a game */
-export type Memo = { trades: { turn: number; count: number }; asked: { turn: number; keys: string[] }; trading: boolean }
+export type Memo = { trades: { turn: number; count: number }; asked: { turn: number; keys: string[] }; trading: boolean; looked?: string }
 export const memo = (trading = true): Memo => ({ trades: { turn: -1, count: 0 }, asked: { turn: -1, keys: [] }, trading })
 
 /** how much better a trade must leave us before we take one offered, or offer one (chance of winning) */
@@ -135,6 +135,66 @@ function outValue(net: Net, s: GameState, p: number, turn: number): number {
 }
 
 /**
+ * Expert's answer to an offer, unless the network sees it otherwise by more than `by` (a chance of winning): a yes
+ * that would leave us worse off becomes a no, and a no to cards that would leave us better off becomes a yes (never
+ * to someone about to win). Plain offers only: requests and wildcards stay Expert's.
+ */
+function answer(net: Net, s: GameState, p: number, a: Action & { type: 'acceptOffer' | 'declineOffer' }, by: number): Action {
+  const o = s.offers.find((x) => x.id === a.id)
+  if (!o || o.any || o.counters || !RES.some((r) => count(o.give, r) > 0)) return a
+  const g = gameFromState(s)
+  if (RES.some((r, i) => g.players[p].hand[i] < count(o.get, r))) return a
+  const after = editable(g)
+  RES.forEach((r, i) => {
+    const d = count(o.give, r) - count(o.get, r)
+    after.players[p].hand[i] += d
+    after.players[o.from].hand[i] -= d
+  })
+  const gain = val(net, after, p, 0) - val(net, g, p, 0)
+  if (a.type === 'acceptOffer') return gain < -by ? { type: 'declineOffer', id: o.id } : a
+  return gain > by && victoryPoints(g, o.from, false) < WIN_POINTS - 2 ? { type: 'acceptOffer', id: o.id } : a
+}
+
+/**
+ * An offer of the network's own, before Expert's move: a card (or two) for one, put to the table when the hand after
+ * it looks better than the hand now by more than `by`. A few a turn, never the same one twice; Expert settles it
+ * with whoever says yes.
+ */
+function swap(net: Net, s: GameState, p: number, m: Memo, by: number): Action | null {
+  if (m.asked.turn !== s.turn) m.asked = { turn: s.turn, keys: [] }
+  if (m.asked.keys.length >= OFFERS_A_TURN) return null
+  const g = gameFromState(s)
+  const mine = g.players[p].hand
+  // (looked at already, with this hand and these offers made: nothing new to find)
+  const sig = `${s.turn}:${mine.join()}:${m.asked.keys.length}`
+  if (m.looked === sig) return null
+  m.looked = sig
+  if (!g.players.some((_, i) => i !== p && handSize(g, i) > 0)) return null
+  let best = val(net, g, p, 0) + by
+  let pick: { give: number; n: number; get: number } | null = null
+  for (let give = 0; give < 5; give++)
+    for (const n of [1, 2]) {
+      if (mine[give] < n) continue
+      for (let get = 0; get < 5; get++) {
+        if (get === give || m.asked.keys.includes(`${give}${n}${get}`)) continue
+        const after = editable(g)
+        after.players[p].hand[give] -= n
+        after.players[p].hand[get] += 1
+        const x = val(net, after, p, 0)
+        if (x > best) {
+          best = x
+          pick = { give, n, get }
+        }
+      }
+    }
+  if (!pick) return null
+  m.asked.keys.push(`${pick.give}${pick.n}${pick.get}`)
+  const hand = (r: number, n: number) => ({ lumber: 0, brick: 0, wool: 0, grain: 0, ore: 0, paper: 0, cloth: 0, coin: 0, [RES[r]]: n })
+  const o: Action = { type: 'offerTrade', give: hand(pick.give, pick.n), get: hand(pick.get, 1) }
+  return apply(s, p, o).ok ? o : null
+}
+
+/**
  * Today's Expert chooses; the network may overrule it. Each move the seat could make instead is judged by the
  * network, and those that look better than Expert's by more than `margin` (a chance of winning) are put to a
  * second test: the turn is rehearsed to its end both ways, Expert playing out the rest, and the two tables that
@@ -144,9 +204,14 @@ function outValue(net: Net, s: GameState, p: number, turn: number): number {
  * is Expert itself; as the network learns, the margin can come down.
  * Trading, discards, steals and the moment to roll stay Expert's. `out.swapped` says whether the network overruled.
  */
-export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, margin: number, out?: { swapped: boolean }): Action | null {
+export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, margin: number, out?: { swapped: boolean }, answers = -1, offers = -1): Action | null {
   if (out) out.swapped = false
   const a = botAction(glance(s, p), p, rnd, expert)
+  if (answers >= 0 && a && (a.type === 'acceptOffer' || a.type === 'declineOffer')) return answer(net, s, p, a, answers)
+  if (offers >= 0 && a && OWN.has(a.type) && s.phase.kind === 'main' && s.current === p && !s.offers.length && !s.snatch) {
+    const o = swap(net, s, p, m, offers)
+    if (o) return o
+  }
   if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch || s.phase.kind === 'roll') return a
   const g = gameFromState(s)
   const mine = moveValue(net, s, g, p, a)

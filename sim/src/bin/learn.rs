@@ -7,6 +7,8 @@
 //! predicts games it hasn't seen (1.386 is knowing nothing, in a four-player game). It learns for as long as that
 //! loss keeps falling, and no longer (--epochs is the most passes it may take).
 //! With --points b it learns towards a blend: who won, and (a share b) each seat's part of the final points.
+//! With --decay cosine the rate follows a fixed curve instead (up over the first twentieth, then down a half-cosine
+//! to nothing over --epochs passes) and every pass is taken; the network kept is still the best on the held-back games.
 //! Prints a JSON line: {"samples":n,"steps":s,"loss":l,"holdoutBefore":a,"holdout":b,"secs":t}
 
 use std::time::Instant;
@@ -68,6 +70,7 @@ fn main() {
     let (mut data, mut out, mut from) = (String::new(), String::from("runs/league/next.net"), String::new());
     let (mut hidden, mut epochs, mut lr, mut batch, mut l2, mut hold) = (256usize, 12f32, 3e-4f32, 256usize, 1e-5f32, 0.05f32);
     let mut points = 0f32;
+    let mut decay = String::from("stale");
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
@@ -84,6 +87,7 @@ fn main() {
             "--l2" => l2 = x.parse().unwrap(),
             "--holdout" => hold = x.parse().unwrap(),
             "--points" => points = x.parse().unwrap(),
+            "--decay" => decay = x.clone(),
             "--threads" => threads = x.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
@@ -134,7 +138,14 @@ fn main() {
     let mut turned: Vec<Sample> = (0..batch).map(|_| Sample { x: vec![0; FEATURES], winner: 0, players: 4, pts: [0; 4] }).collect();
     let (mut sum, mut n) = (0f32, 0usize);
     let (mut best, mut best_loss, mut best_train, mut stale, mut done) = (net.clone(), before, f32::NAN, 0, 0usize);
+    assert!(decay == "stale" || decay == "cosine", "--decay stale|cosine");
+    let cosine = decay == "cosine";
+    let warm = (steps / 20).max(1);
     for step in 0..steps {
+        if cosine {
+            let t = step as f32 / steps as f32;
+            trainer.lr = lr * if step < warm { (step + 1) as f32 / warm as f32 } else { 0.5 * (1. + (std::f32::consts::PI * t).cos()) };
+        }
         for t in turned.iter_mut() {
             let k = pick.below(all.len());
             all.turned(k, &syms[pick.below(syms.len())], t);
@@ -148,7 +159,7 @@ fn main() {
             eprintln!("  {:.1} passes: loss {:.4}, on unseen games {h:.4}", done as f32 * batch as f32 / all.len() as f32, sum / n as f32);
             if h < best_loss || (held.is_empty() && done == steps) {
                 (best, best_loss, best_train, stale) = (net.clone(), h, sum / n as f32, 0);
-            } else {
+            } else if !cosine {
                 stale += 1;
                 trainer.lr *= 0.5;
                 if stale >= 3 {

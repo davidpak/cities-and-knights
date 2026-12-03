@@ -45,11 +45,15 @@ function playGame(net: Net, seed: number, champPos: number, mode: string): numbe
   const rnd = mulberry(seed * 131 + champPos * 2654435761)
   const m = memo(mode !== 'notrade')
   const margin = mode.startsWith('guided') ? Number(mode.split(':')[1] ?? 0.01) : -1
+  // (guided:m:t also lets the network overrule Expert's answers to offers, by more than t)
+  const answers = Number(mode.split(':')[2] ?? -1)
+  // (guided:m:t:o also has it make offers of its own, when a swap would leave it better off by more than o)
+  const offers = Number(mode.split(':')[3] ?? -1)
   const mine = mulberry(seed * 977 + champPos)
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
     for (let p = 0; p < PLAYERS && !moved; p++) {
-      const a = p === champPos ? (margin >= 0 ? guidedMove(net, s, p, mine, m, margin) : seatMove(net, s, p, m)) : botAction(glance(s, p), p, rnd, expert)
+      const a = p === champPos ? (margin >= 0 ? guidedMove(net, s, p, mine, m, margin, undefined, answers, offers) : seatMove(net, s, p, m)) : botAction(glance(s, p), p, rnd, expert)
       if (!a) continue
       const r = apply(s, p, a)
       if (!r.ok && a.type === 'snatch') continue

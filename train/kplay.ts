@@ -1,9 +1,9 @@
 /**
  * The expansion's games, played on the real engine, to learn from and to measure with.
  *
- *   npx tsx train/kplay.ts games <out.bin> [games=1000] [seed=1] [--net file] [--seats 1|2|3|4|mix] [--margin 0.01]
+ *   npx tsx train/kplay.ts games <out.bin> [games=1000] [seed=1] [--net file] [--seats 1|2|3|4|mix] [--say 0.02]
  *                                [--explore 0.02] [--keep 80] [--workers n]
- *   npx tsx train/kplay.ts vs <net> [games=400] [seed=424242] [--margin 0.01] [--workers n]
+ *   npx tsx train/kplay.ts vs <net> [games=400] [seed=424242] [--say 0.02] [--workers n]
  *
  * `games`: Expert in every seat, or (with --net) the guided seat of train/kseat.ts in some. Positions are kept as
  * the mover saw them, with who went on to win: the table a move left (for a move of chance, the one before it),
@@ -26,7 +26,7 @@ import { apply, glance, victoryPoints, type Action, type GameState } from '../sh
 import { closeRecord, dealt, seatOf, startRecord, type GameRecord } from '../shared/record.ts'
 import { quantise } from './encode.ts'
 import { blind, choices, CHOICE_TYPES, kencode, KFEATURES } from './knights.ts'
-import { kguided, kmemo } from './kseat.ts'
+import { kguided, kmemo, ksay, type KSay } from './kseat.ts'
 import { loadNet, type Net } from './net.ts'
 
 const PLAYERS = 4
@@ -44,7 +44,7 @@ function mulberry(seed: number): () => number {
 }
 
 type Taken = { x: Uint8Array; p: number; odd: boolean }
-type Opts = { net: Net | null; netSeats: number[]; margin: number; explore: number; keep: number; record: boolean }
+type Opts = { net: Net | null; netSeats: number[]; say: KSay; label: string; explore: number; keep: number; record: boolean }
 type Played = { winner: number; points: number[]; samples: Taken[]; rec: GameRecord | null }
 
 const seen = (s: GameState, p: number): Uint8Array => {
@@ -58,7 +58,7 @@ function playGame(seed: number, o: Opts): Played {
   const rnd = mulberry(seed * 131 + 7)
   const rec = startRecord('knights', seed, Array.from({ length: PLAYERS }, (_, i) => ({ name: `s${i}`, kind: 'expert/steady' })), 'league')
   let s: GameState = dealt(rec)
-  for (const p of o.netSeats) rec.seats[seatOf(s, p)].kind = `guided:${o.margin}`
+  for (const p of o.netSeats) rec.seats[seatOf(s, p)].kind = `guided:${o.label}`
   const memos = Array.from({ length: PLAYERS }, () => kmemo())
   const swap = { swapped: false }
   const taken: Taken[] = []
@@ -71,7 +71,7 @@ function playGame(seed: number, o: Opts): Played {
       else {
         // (now and then the network's favourite is tried even when it isn't sure: how it finds out whether it was right)
         const trying = o.explore > 0 && rnd() < o.explore * 2
-        a = kguided(o.net, s, p, rnd, trying ? 0 : o.margin, memos[p], swap)
+        a = kguided(o.net, s, p, rnd, trying ? { ...o.say, margin: 0 } : o.say, memos[p], swap)
         odd = trying && swap.swapped ? 2 : 0
       }
       if (!a) continue
@@ -139,13 +139,15 @@ if (mine && process.argv[2] === '--worker') {
   // worker: --worker games|vs <out|net> <seed> <start> <end> ...flags
   const [, , , mode, target, seed, start, end] = process.argv
   const tally: Tally = { games: 0, unfinished: 0, samples: 0, w: 0, n: 0 }
-  const margin = Number(flag('margin', '0.01'))
+  // (--say margin:answers:offers:discard, see train/kseat.ts; --margin is the old name for the first of them)
+  const label = flag('say', flag('margin', '0.02'))
+  const say = ksay(label)
   if (mode === 'vs') {
     const net = loadNet(target)
     for (let k = Number(start); k < Number(end); k++) {
       const g = (Number(seed) + k * 7919) | 0
       for (let rot = 0; rot < PLAYERS; rot++) {
-        const r = playGame(g, { net, netSeats: [rot], margin, explore: 0, keep: 0, record: false })
+        const r = playGame(g, { net, netSeats: [rot], say, label, explore: 0, keep: 0, record: false })
         tally.n++
         if (r.winner === rot) tally.w++
         else if (r.winner < 0) tally.unfinished++
@@ -174,7 +176,7 @@ if (mine && process.argv[2] === '--worker') {
         const all = [0, 1, 2, 3]
         while (netSeats.length < n) netSeats.push(all.splice(Math.floor(pick() * all.length), 1)[0])
       }
-      const r = playGame(g, { net, netSeats, margin, explore, keep, record: true })
+      const r = playGame(g, { net, netSeats, say, label, explore, keep, record: true })
       tally.games++
       if (r.winner < 0) {
         tally.unfinished++

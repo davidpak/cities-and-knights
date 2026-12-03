@@ -2,12 +2,13 @@
  * The expansion's league: generation after generation, each one games played by the newest guided player (and
  * Expert) → a network taught from nothing on every game so far → that network measured against three Experts.
  *
- *   npx tsx train/kleague.ts [--gens 1] [--games 12000] [--eval 3200] [--say 0.02] [--hidden 512] [--keep 60] [--play]
+ *   npx tsx train/kleague.ts [--gens 1] [--games 12000] [--eval 3200] [--say 0.02] [--hidden 512] [--keep 60] [--window 0] [--play]
  *
  * Everything lives in sim/runs/knights: k<g>.bin (positions), k<g>.games.jsonl.gz (the games whole), k<g>.net,
  * and league.json, a line of numbers per generation. Generation 0 is Expert alone in every seat.
  * --say is how much say the network has in a guided seat (margin:answers:offers:discard, train/kseat.ts).
  * Stopped part-way, it picks up where it was: games already played and networks already taught are kept.
+ * --window n learns from the newest n generations' games only (0: all of them; they must fit in memory at once).
  * --play stops once the games are played (a generation can then be two shorter jobs: the games, then the rest).
  */
 import { spawnSync } from 'node:child_process'
@@ -29,6 +30,7 @@ const SAY = flag('say', flag('margin', '0.02'))
 const HIDDEN = flag('hidden', '512')
 const KEEP = flag('keep', '60')
 const PLAY = process.argv.includes('--play')
+const WINDOW = Number(flag('window', '0'))
 
 type Gen = { gen: number; at: string; games: number; positions: number; holdout: number; w: number; n: number; share: number; lo: number; hi: number; margin: number; say?: string; gamesPerSec: number }
 const statePath = `${DIR}league.json`
@@ -54,7 +56,7 @@ for (let k = 0; k < GENS; k++) {
     console.log(`  ${played.games} games, ${played.samples} positions, ${rate.toFixed(1)} games a second` + (g > 0 ? `; the guided seats won ${played.netWins} where a fair share is ${played.netFair.toFixed(0)}` : ''))
   }
   if (PLAY) break
-  const bins = Array.from({ length: g + 1 }, (_, i) => `${DIR}k${i}.bin`).filter((f) => existsSync(f))
+  const bins = Array.from({ length: g + 1 }, (_, i) => `${DIR}k${i}.bin`).filter((f) => existsSync(f)).slice(-WINDOW)
   const learned = existsSync(net) && existsSync(`${net}.json`) ? JSON.parse(readFileSync(`${net}.json`, 'utf8')) : run('target/release/learn', ['--data', bins.join(','), '--out', net, '--features', '2192', '--symmetry', 'ksymmetry.json', '--points', '0.5', '--hidden', HIDDEN, '--l2', '0', '--schedule', 'cosine', '--epochs', '8', '--lr', '0.0006'], SIM)
   writeFileSync(`${net}.json`, JSON.stringify(learned))
   console.log(`  learned from ${learned.samples} positions: loss on unseen games ${learned.holdout.toFixed(4)}`)

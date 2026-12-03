@@ -6,7 +6,8 @@
  *   npx tsx train/games.ts <out.bin> [games=1000] [seed=1] [--net file] [--seats 1|2|3|4|mix] [--explore 0.02]
  *                          [--keep 60] [--workers n] [--guided 0.01]
  *
- * With --guided m the network's seats are Expert with the network looking over its shoulder (train/seat.ts).
+ * With --guided m the network's seats are Expert with the network looking over its shoulder (train/seat.ts); m may
+ * carry more say, as in `0.01:0.004:0.008` (see `say` there).
  *
  * Beside it goes `<out>.games.jsonl.gz`: every game whole (shared/record.ts), a line each, to play back and study.
  * The file is a run of samples, each FEATURES bytes (the position, quantised), then the winner's seat counted from
@@ -25,7 +26,7 @@ import { legalMoves } from './agent.ts'
 import { encode, FEATURES, quantise } from './encode.ts'
 import { gameFromState } from './game.ts'
 import { loadNet, type Net } from './net.ts'
-import { guidedMove, memo, seatMove } from './seat.ts'
+import { guidedMove, memo, say, seatMove, type Say } from './seat.ts'
 
 const PLAYERS = 4
 export const RECORD = FEATURES + 6
@@ -68,7 +69,7 @@ export function thin<T extends { odd: boolean }>(taken: T[], keep: number, rnd: 
   return [...odd, ...rest]
 }
 
-type Opts = { net: Net | null; seats: string; explore: number; keep: number; guided: number }
+type Opts = { net: Net | null; seats: string; explore: number; keep: number; guided: Say | null }
 type Taken = { x: Uint8Array; p: number; odd: boolean }
 
 /** one game: its samples, who won, and which seats the network held */
@@ -85,7 +86,7 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; po
   const swap = { swapped: false }
   const rec = startRecord('base', seed, Array.from({ length: PLAYERS }, (_, i) => ({ name: `s${i}`, kind: 'expert/steady' })), 'league')
   let s: GameState = dealt(rec)
-  for (const p of netSeats) rec.seats[seatOf(s, p)].kind = o.guided >= 0 ? `guided:${o.guided}` : 'network'
+  for (const p of netSeats) rec.seats[seatOf(s, p)].kind = o.guided ? `guided:${o.guided.margin}` : 'network'
   const taken: Taken[] = []
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
@@ -97,11 +98,11 @@ function playGame(seed: number, o: Opts): { samples: Taken[]; winner: number; po
       let a: Action | null
       let odd = 0
       if (!isNet) a = botAction(glance(s, p), p, rnd, expert)
-      else if (o.guided < 0) a = seatMove(o.net!, s, p, memos[p])
+      else if (!o.guided) a = seatMove(o.net!, s, p, memos[p])
       else {
         // (now and then the network's favourite is tried even when it isn't sure: how it finds out whether it was right)
         const trying = rnd() < o.explore * 2
-        a = guidedMove(o.net!, s, p, rnd, memos[p], trying ? 0 : o.guided, swap)
+        a = guidedMove(o.net!, s, p, rnd, memos[p], trying ? { ...o.guided, margin: 0 } : o.guided, swap)
         odd = trying && swap.swapped ? 2 : 0
       }
       if (!a) continue
@@ -150,7 +151,7 @@ if (mine && process.argv[2] === '--worker') {
   // worker: --worker <out> <seed> <start> <end> ...flags
   const [, , , out, seed, start, end] = process.argv
   const netPath = flag('net', '')
-  const o: Opts = { net: netPath ? loadNet(netPath) : null, seats: flag('seats', '1'), explore: Number(flag('explore', '0.02')), keep: Number(flag('keep', '60')), guided: Number(flag('guided', '-1')) }
+  const o: Opts = { net: netPath ? loadNet(netPath) : null, seats: flag('seats', '1'), explore: Number(flag('explore', '0.02')), keep: Number(flag('keep', '60')), guided: flag('guided', '') ? say(flag('guided', '')) : null }
   const fd = openSync(out, 'w')
   // (the games themselves, whole: a line each, packed a few hundred at a time)
   const games = openSync(`${out}.games`, 'w')

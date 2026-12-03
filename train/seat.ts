@@ -135,6 +135,22 @@ function outValue(net: Net, s: GameState, p: number, turn: number): number {
 }
 
 /**
+ * How much say the network has in a guided seat, each a chance of winning it must see before overruling Expert
+ * (below zero: no say in that):
+ *   margin   its own moves (building, the robber, cards, the bank)
+ *   answers  yes or no to a plain offer
+ *   offers   offers of its own
+ *   settle   calling off a swap Expert offered
+ *   discard  which cards go to a seven
+ * Written `margin:answers:offers:settle:discard`, the later ones left out when unused ("0.01", "0.01:0.004:0.008").
+ */
+export type Say = { margin: number; answers: number; offers: number; settle: number; discard: number }
+export function say(spec: string | number): Say {
+  const [margin = 0.01, answers = -1, offers = -1, settle = -1, discard = -1] = String(spec).split(':').filter((x) => x !== '').map(Number)
+  return { margin, answers, offers, settle, discard }
+}
+
+/**
  * Expert's answer to an offer, unless the network sees it otherwise by more than `by` (a chance of winning): a yes
  * that would leave us worse off becomes a no, and a no to cards that would leave us better off becomes a yes (never
  * to someone about to win). Plain offers only: requests and wildcards stay Expert's.
@@ -153,6 +169,34 @@ function answer(net: Net, s: GameState, p: number, a: Action & { type: 'acceptOf
   const gain = val(net, after, p, 0) - val(net, g, p, 0)
   if (a.type === 'acceptOffer') return gain < -by ? { type: 'declineOffer', id: o.id } : a
   return gain > by && victoryPoints(g, o.from, false) < WIN_POINTS - 2 ? { type: 'acceptOffer', id: o.id } : a
+}
+
+/** Expert about to settle its own offer with someone: called off when the network sees the swap leaving us worse
+ *  off by more than `by` (plain offers only) */
+function settle(net: Net, s: GameState, p: number, a: Action & { type: 'confirmTrade' }, by: number): Action {
+  const o = s.offers.find((x) => (a.id === undefined ? x.from === p : x.id === a.id))
+  if (!o || o.from !== p || o.any || o.counters || !RES.some((r) => count(o.give, r) > 0)) return a
+  const g = gameFromState(s)
+  const after = editable(g)
+  RES.forEach((r, i) => {
+    const d = count(o.get, r) - count(o.give, r)
+    after.players[p].hand[i] += d
+    after.players[a.with].hand[i] -= d
+  })
+  return val(net, after, p, 0) < val(net, g, p, 0) - by ? { type: 'cancelOffer', id: o.id } : a
+}
+
+/** Expert's discard, unless the network's own choice (a card at a time, each the one it misses least) leaves a
+ *  hand that looks better by more than `by` */
+function discard(net: Net, s: GameState, p: number, a: Action & { type: 'discard' }, m: Memo, by: number): Action {
+  const g = gameFromState(s)
+  const after = editable(g)
+  RES.forEach((r, i) => {
+    after.players[p].hand[i] -= count(a.cards, r)
+    after.bank[i] += count(a.cards, r)
+  })
+  const own = decideV(s, p, net, m.trades)
+  return own.move.type === 'discard' && own.v > val(net, after, p, 0) + by ? own.move : a
 }
 
 /**
@@ -202,14 +246,18 @@ function swap(net: Net, s: GameState, p: number, m: Memo, by: number): Action | 
  * building with them: the network knows the end of a turn best, so that is where the comparison is made.)
  * A move is taken in Expert's place only when it wins that comparison by the margin too. With a wide margin this
  * is Expert itself; as the network learns, the margin can come down.
- * Trading, discards, steals and the moment to roll stay Expert's. `out.swapped` says whether the network overruled.
+ * Steals and the moment to roll stay Expert's, and so do trading and discards unless `say` gives the network a
+ * voice in them. `out.swapped` says whether the network overruled one of Expert's own moves.
  */
-export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, margin: number, out?: { swapped: boolean }, answers = -1, offers = -1): Action | null {
+export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, say: Say, out?: { swapped: boolean }): Action | null {
+  const { margin } = say
   if (out) out.swapped = false
   const a = botAction(glance(s, p), p, rnd, expert)
-  if (answers >= 0 && a && (a.type === 'acceptOffer' || a.type === 'declineOffer')) return answer(net, s, p, a, answers)
-  if (offers >= 0 && a && OWN.has(a.type) && s.phase.kind === 'main' && s.current === p && !s.offers.length && !s.snatch) {
-    const o = swap(net, s, p, m, offers)
+  if (say.answers >= 0 && a && (a.type === 'acceptOffer' || a.type === 'declineOffer')) return answer(net, s, p, a, say.answers)
+  if (say.settle >= 0 && a?.type === 'confirmTrade') return settle(net, s, p, a, say.settle)
+  if (say.discard >= 0 && a?.type === 'discard') return discard(net, s, p, a, m, say.discard)
+  if (say.offers >= 0 && a && OWN.has(a.type) && s.phase.kind === 'main' && s.current === p && !s.offers.length && !s.snatch) {
+    const o = swap(net, s, p, m, say.offers)
     if (o) return o
   }
   if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch || s.phase.kind === 'roll') return a

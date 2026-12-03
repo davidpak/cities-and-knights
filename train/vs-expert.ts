@@ -7,7 +7,8 @@
  *
  * The network trades with the other players too (train/seat.ts); `notrade` has it turn every offer down.
  * `guided:m` seats Expert with the network looking over its shoulder: overruled when the network sees a move
- * better by more than m.
+ * better by more than m. More say can follow (train/seat.ts, `say`): `guided:0.01:0.004:0.008` also has it answer
+ * offers and make its own.
  *
  * Prints a JSON line to stdout: {"w":wins,"n":games,"share":s,"lo":lo90,"hi":hi90,"unfinished":u}. train.rs reads it.
  */
@@ -17,7 +18,7 @@ import { availableParallelism } from 'node:os'
 import { apply, newGame, glance, type GameState } from '../shared/engine.ts'
 import { botAction, brain } from '../shared/bot.ts'
 import { loadNet, type Net } from './net.ts'
-import { guidedMove, memo, seatMove } from './seat.ts'
+import { guidedMove, memo, say, seatMove } from './seat.ts'
 
 const PLAYERS = 4
 
@@ -44,16 +45,12 @@ function playGame(net: Net, seed: number, champPos: number, mode: string): numbe
   let s: GameState = newGame(seats, seed)
   const rnd = mulberry(seed * 131 + champPos * 2654435761)
   const m = memo(mode !== 'notrade')
-  const margin = mode.startsWith('guided') ? Number(mode.split(':')[1] ?? 0.01) : -1
-  // (guided:m:t also lets the network overrule Expert's answers to offers, by more than t)
-  const answers = Number(mode.split(':')[2] ?? -1)
-  // (guided:m:t:o also has it make offers of its own, when a swap would leave it better off by more than o)
-  const offers = Number(mode.split(':')[3] ?? -1)
+  const guided = mode.startsWith('guided') ? say(mode.slice(mode.indexOf(':') + 1)) : null
   const mine = mulberry(seed * 977 + champPos)
   for (let step = 0; step < 60000 && s.phase.kind !== 'over'; step++) {
     let moved = false
     for (let p = 0; p < PLAYERS && !moved; p++) {
-      const a = p === champPos ? (margin >= 0 ? guidedMove(net, s, p, mine, m, margin, undefined, answers, offers) : seatMove(net, s, p, m)) : botAction(glance(s, p), p, rnd, expert)
+      const a = p === champPos ? (guided ? guidedMove(net, s, p, mine, m, guided) : seatMove(net, s, p, m)) : botAction(glance(s, p), p, rnd, expert)
       if (!a) continue
       const r = apply(s, p, a)
       if (!r.ok && a.type === 'snatch') continue

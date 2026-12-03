@@ -255,9 +255,10 @@ pub fn loss(net: &Net, samples: &[Sample]) -> f32 {
 }
 
 /// the gradient of a run of samples, added into `g`: returns their summed loss
-fn grad(net: &Net, soft_all: f32, batch: &[&Sample], g: &mut Net) -> f32 {
+fn grad(net: &Net, soft_all: f32, teacher: Option<(&Net, f32)>, batch: &[&Sample], g: &mut Net) -> f32 {
     let (h1, h2) = (net.h1, net.h2);
     let mut s = net.scratch();
+    let mut ts = teacher.map(|(t, _)| t.scratch());
     let mut d2 = vec![0f32; h2];
     let mut d1 = vec![0f32; h1];
     let mut loss = 0.;
@@ -274,10 +275,20 @@ fn grad(net: &Net, soft_all: f32, batch: &[&Sample], g: &mut Net) -> f32 {
         // what to learn towards: who won, blended with each seat's share of the final points
         let total: f32 = smp.pts[..n].iter().map(|&v| v as f32).sum();
         let soft = if total > 0. { soft_all } else { 0. };
+        // (and, with a teacher, a share of what an earlier network makes of this same position: one game's result
+        // is mostly dice, the teacher's reading is the average over the many games it learned from)
+        let taught = teacher.zip(ts.as_mut()).map(|((t, share), ts)| {
+            ts.nz.clear();
+            ts.nz.extend_from_slice(&s.nz);
+            (softmax(&t.forward_wide(ts), n), share)
+        });
         // output layer
         let mut dz = [0f32; OUT];
         for k in 0..n {
-            let t = (1. - soft) * if k == smp.winner as usize { 1. } else { 0. } + if soft > 0. { soft * smp.pts[k] as f32 / total } else { 0. };
+            let mut t = (1. - soft) * if k == smp.winner as usize { 1. } else { 0. } + if soft > 0. { soft * smp.pts[k] as f32 / total } else { 0. };
+            if let Some((tp, share)) = taught {
+                t = (1. - share) * t + share * tp[k];
+            }
             loss -= t * p[k].max(1e-7).ln();
             dz[k] = p[k] - t;
         }
@@ -342,6 +353,8 @@ pub struct Trainer {
     /// of a 512-wide second layer's units were gone after 75,000 steps. (That thinning did no harm by itself:
     /// with the rate halved on stale checks, l2 off read a little worse on unseen games, 1.080 to 1.077.)
     pub wd: f32,
+    /// an earlier network and how much of what is learned towards is its reading of each position (see `grad`)
+    pub teacher: Option<(Net, f32)>,
     step: i32,
     g: Net,
     more: Vec<Net>,
@@ -356,7 +369,7 @@ fn zeros_like(n: &Net) -> Net {
 
 impl Trainer {
     pub fn new(net: &Net, lr: f32) -> Trainer {
-        Trainer { lr, l2: 1e-6, wd: 0., soft: 0., threads: 1, step: 0, more: vec![], g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
+        Trainer { lr, l2: 1e-6, wd: 0., soft: 0., teacher: None, threads: 1, step: 0, more: vec![], g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
     }
 
     /// one step on a batch: returns the mean loss (cross-entropy of who won)
@@ -368,8 +381,9 @@ impl Trainer {
         };
         zero(&mut self.g);
         let threads = self.threads.clamp(1, batch.len().max(1));
+        let teacher = self.teacher.as_ref().map(|(t, share)| (t, *share));
         let loss = if threads == 1 {
-            grad(net, self.soft, batch, &mut self.g)
+            grad(net, self.soft, teacher, batch, &mut self.g)
         } else {
             // the batch shared out between the threads, each summing into its own copy; the copies are then added
             // in order, so a given number of threads always gives the same result
@@ -389,11 +403,11 @@ impl Trainer {
                         sc.spawn(move || {
                             flush_tiny();
                             zero(g);
-                            grad(shared, soft, part, g)
+                            grad(shared, soft, teacher, part, g)
                         })
                     })
                     .collect();
-                loss = grad(shared, soft, first, g0);
+                loss = grad(shared, soft, teacher, first, g0);
                 for h in hands {
                     loss += h.join().unwrap();
                 }

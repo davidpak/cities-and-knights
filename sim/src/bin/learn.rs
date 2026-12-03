@@ -10,6 +10,7 @@
 //! With --schedule cosine the rate follows a fixed curve instead (up over the first twentieth, then down a half-cosine
 //! to nothing over --epochs passes) and every pass is taken; the network kept is still the best on the held-back games.
 //! --features n --symmetry file.json: positions of another size (the expansion's: train/knights.ts, sim/ksymmetry.json).
+//! --teacher old.net --distil 0.5: half of what it learns towards is an earlier network's reading of each position.
 //! --l2 pulls the weights towards zero through the gradient; --wd shrinks them directly (see nn.rs: `wd`).
 //! Prints a JSON line: {"samples":n,"steps":s,"loss":l,"holdoutBefore":a,"holdout":b,"secs":t}
 
@@ -73,6 +74,7 @@ fn main() {
     let mut schedule = String::from("stale");
     let mut wd = 0f32;
     let (mut inputs, mut symmetry) = (FEATURES, String::new());
+    let (mut teacher, mut distil) = (String::new(), 0.5f32);
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
@@ -93,6 +95,8 @@ fn main() {
             "--wd" => wd = x.parse().unwrap(),
             "--features" => inputs = x.parse().unwrap(),
             "--symmetry" => symmetry = x.clone(),
+            "--teacher" => teacher = x.clone(),
+            "--distil" => distil = x.parse().unwrap(),
             "--threads" => threads = x.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
@@ -123,6 +127,11 @@ fn main() {
     trainer.l2 = l2;
     trainer.wd = wd;
     trainer.soft = points;
+    if !teacher.is_empty() {
+        let t = Net::load(&teacher).unwrap_or_else(|e| panic!("{teacher}: {e}"));
+        assert!(t.inputs == inputs, "the teacher reads positions of another size");
+        trainer.teacher = Some((t, distil));
+    }
     trainer.threads = threads;
     // Learn until it stops getting better at games it hasn't seen: after each fifth of a pass through the positions
     // the held-back games are tried; the best network so far is the one kept. Three tries in a row without a gain

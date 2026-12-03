@@ -154,6 +154,19 @@ impl Net {
     }
 }
 
+/// Numbers too small to matter (under about 1e-38) count as nothing, on this thread from here on. A weight that
+/// has faded to almost nothing otherwise makes every sum it is in dozens of times slower: the processor handles
+/// such numbers one at a time, by a slow path.
+pub fn flush_tiny() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        let mut csr = 0u32;
+        core::arch::asm!("stmxcsr [{}]", in(reg) &mut csr, options(nostack));
+        csr |= 0x8040;
+        core::arch::asm!("ldmxcsr [{}]", in(reg) &csr, options(nostack, readonly));
+    }
+}
+
 /// A sum of products, kept as sixteen running sums side by side: added one after another (as a plain loop must,
 /// to give the same answer to the last bit) each addition waits for the one before, and that wait is most of the
 /// time a wide layer takes.
@@ -227,7 +240,15 @@ pub fn loss(net: &Net, samples: &[Sample]) -> f32 {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(samples.len().max(1));
     let per = samples.len().div_ceil(threads).max(1);
     let total: f64 = std::thread::scope(|sc| {
-        let hands: Vec<_> = samples.chunks(per).map(|c| sc.spawn(move || part(c))).collect();
+        let hands: Vec<_> = samples
+            .chunks(per)
+            .map(|c| {
+                sc.spawn(move || {
+                    flush_tiny();
+                    part(c)
+                })
+            })
+            .collect();
         hands.into_iter().map(|h| h.join().unwrap()).sum()
     });
     (total / samples.len().max(1) as f64) as f32
@@ -314,6 +335,12 @@ pub struct Trainer {
     pub soft: f32,
     /// how many threads share a batch (1: the plain loop)
     pub threads: usize,
+    /// Shrink every weight a little each step, by this share of the rate (0: don't). Unlike `l2` it is kept out of
+    /// the gradient. `l2` goes through Adam, which scales each weight's step by how large its gradients usually
+    /// are: for a unit that is seldom on they are next to nothing, so the pull to zero is all there is and it
+    /// is scaled up to a full step. The unit's weights go to zero and it never comes back: with l2 at 1e-5, 361
+    /// of a 512-wide second layer's units were gone after 75,000 steps.
+    pub wd: f32,
     step: i32,
     g: Net,
     more: Vec<Net>,
@@ -328,7 +355,7 @@ fn zeros_like(n: &Net) -> Net {
 
 impl Trainer {
     pub fn new(net: &Net, lr: f32) -> Trainer {
-        Trainer { lr, l2: 1e-6, soft: 0., threads: 1, step: 0, more: vec![], g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
+        Trainer { lr, l2: 1e-6, wd: 0., soft: 0., threads: 1, step: 0, more: vec![], g: zeros_like(net), m: zeros_like(net), v: zeros_like(net) }
     }
 
     /// one step on a batch: returns the mean loss (cross-entropy of who won)
@@ -359,6 +386,7 @@ impl Trainer {
                     .zip(self.more.iter_mut())
                     .map(|(part, g)| {
                         sc.spawn(move || {
+                            flush_tiny();
                             zero(g);
                             grad(shared, soft, part, g)
                         })
@@ -383,7 +411,7 @@ impl Trainer {
         let (b1, b2, eps) = (0.9f32, 0.999f32, 1e-8f32);
         let c1 = 1. - b1.powi(self.step);
         let c2 = 1. - b2.powi(self.step);
-        let adam = Adam { lr: self.lr, l2: self.l2, scale: 1. / batch.len() as f32, c1, c2, b1, b2, eps };
+        let adam = Adam { lr: self.lr, l2: self.l2, shrink: 1. - self.lr * self.wd, scale: 1. / batch.len() as f32, c1, c2, b1, b2, eps };
         let threads = self.threads.max(1);
         adam.run(&mut net.w1, &self.g.w1, &mut self.m.w1, &mut self.v.w1, true, threads);
         adam.run(&mut net.b1, &self.g.b1, &mut self.m.b1, &mut self.v.b1, false, 1);
@@ -400,6 +428,7 @@ impl Trainer {
 struct Adam {
     lr: f32,
     l2: f32,
+    shrink: f32,
     scale: f32,
     c1: f32,
     c2: f32,
@@ -413,12 +442,12 @@ impl Adam {
     /// not seen in this batch) keep their moments and aren't nudged. Written without a branch, so it is done many
     /// weights at a time.
     fn part(self, w: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], sparse: bool) {
-        let Adam { lr, l2, scale, c1, c2, b1, b2, eps } = self;
+        let Adam { lr, l2, shrink, scale, c1, c2, b1, b2, eps } = self;
         for (((w, &g), m), v) in w.iter_mut().zip(g).zip(m.iter_mut()).zip(v.iter_mut()) {
             let gi = g * scale + l2 * *w;
             let mi = b1 * *m + (1. - b1) * gi;
             let vi = b2 * *v + (1. - b2) * gi * gi;
-            let wi = *w - lr * (mi / c1) / ((vi / c2).sqrt() + eps);
+            let wi = *w * shrink - lr * (mi / c1) / ((vi / c2).sqrt() + eps);
             let keep = sparse && g == 0.;
             *m = if keep { *m } else { mi };
             *v = if keep { *v } else { vi };
@@ -434,7 +463,10 @@ impl Adam {
         let per = w.len().div_ceil(threads);
         std::thread::scope(|sc| {
             for (((w, g), m), v) in w.chunks_mut(per).zip(g.chunks(per)).zip(m.chunks_mut(per)).zip(v.chunks_mut(per)) {
-                sc.spawn(move || self.part(w, g, m, v, sparse));
+                sc.spawn(move || {
+                    flush_tiny();
+                    self.part(w, g, m, v, sparse)
+                });
             }
         });
     }

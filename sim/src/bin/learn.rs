@@ -7,13 +7,14 @@
 //! predicts games it hasn't seen (1.386 is knowing nothing, in a four-player game). It learns for as long as that
 //! loss keeps falling, and no longer (--epochs is the most passes it may take).
 //! With --points b it learns towards a blend: who won, and (a share b) each seat's part of the final points.
-//! With --decay cosine the rate follows a fixed curve instead (up over the first twentieth, then down a half-cosine
+//! With --schedule cosine the rate follows a fixed curve instead (up over the first twentieth, then down a half-cosine
 //! to nothing over --epochs passes) and every pass is taken; the network kept is still the best on the held-back games.
+//! --l2 pulls the weights towards zero through the gradient; --wd shrinks them directly (see nn.rs: `wd`).
 //! Prints a JSON line: {"samples":n,"steps":s,"loss":l,"holdoutBefore":a,"holdout":b,"secs":t}
 
 use std::time::Instant;
 use tp_sim::encode::FEATURES;
-use tp_sim::nn::{loss, Net, Sample, Trainer};
+use tp_sim::nn::{flush_tiny, loss, Net, Sample, Trainer};
 use tp_sim::Pick;
 
 const REC: usize = FEATURES + 6;
@@ -70,7 +71,8 @@ fn main() {
     let (mut data, mut out, mut from) = (String::new(), String::from("runs/league/next.net"), String::new());
     let (mut hidden, mut epochs, mut lr, mut batch, mut l2, mut hold) = (256usize, 12f32, 3e-4f32, 256usize, 1e-5f32, 0.05f32);
     let mut points = 0f32;
-    let mut decay = String::from("stale");
+    let mut schedule = String::from("stale");
+    let mut wd = 0f32;
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
@@ -87,12 +89,14 @@ fn main() {
             "--l2" => l2 = x.parse().unwrap(),
             "--holdout" => hold = x.parse().unwrap(),
             "--points" => points = x.parse().unwrap(),
-            "--decay" => decay = x.clone(),
+            "--schedule" => schedule = x.clone(),
+            "--wd" => wd = x.parse().unwrap(),
             "--threads" => threads = x.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
         i += 2;
     }
+    flush_tiny();
     let t0 = Instant::now();
     let files: Vec<&str> = data.split(',').filter(|s| !s.is_empty()).collect();
     assert!(!files.is_empty(), "--data a.bin,b.bin");
@@ -114,6 +118,7 @@ fn main() {
     let before = loss(&net, &held);
     let mut trainer = Trainer::new(&net, lr);
     trainer.l2 = l2;
+    trainer.wd = wd;
     trainer.soft = points;
     trainer.threads = threads;
     // Learn until it stops getting better at games it hasn't seen: after each fifth of a pass through the positions
@@ -138,8 +143,8 @@ fn main() {
     let mut turned: Vec<Sample> = (0..batch).map(|_| Sample { x: vec![0; FEATURES], winner: 0, players: 4, pts: [0; 4] }).collect();
     let (mut sum, mut n) = (0f32, 0usize);
     let (mut best, mut best_loss, mut best_train, mut stale, mut done) = (net.clone(), before, f32::NAN, 0, 0usize);
-    assert!(decay == "stale" || decay == "cosine", "--decay stale|cosine");
-    let cosine = decay == "cosine";
+    assert!(schedule == "stale" || schedule == "cosine", "--schedule stale|cosine");
+    let cosine = schedule == "cosine";
     let warm = (steps / 20).max(1);
     for step in 0..steps {
         if cosine {

@@ -3,7 +3,8 @@
  *
  * The player being trained is today's Expert with a network looking over its shoulder (train/seat.ts): Expert
  * chooses, and the network overrules it only where it sees a move clearly better. So it starts level with Expert,
- * and each thing the network learns can only be shown by beating it.
+ * and each thing the network learns can only be shown by beating it. The network has a say in its own moves, in
+ * trades (answering offers, making its own) and in what it discards (`--say`).
  *
  * Generation 0 learns from Expert alone: thousands of Expert games on the real engine, each position kept with who
  * went on to win (and a few moves made at random, to see what the others lead to). Every generation after that:
@@ -25,7 +26,7 @@
  * part-way carries on from its last finished step.
  *
  *   --dir sim/runs/league   --first 20000 (generation 0's games)   --games 20000 (each generation after)
- *   --eval 3200   --window 0 (learn from the last n generations; 0: all)   --explore 0.03   --margin 0.01   --points 0.5   --hidden 512   --gens 1000   --until (a step to stop after)   --workers (all cores)
+ *   --eval 3200   --window 0 (learn from the last n generations; 0: all)   --explore 0.03   --say 0.01:0.004:0.008:-1:0.004   --points 0.5   --hidden 512   --gens 1000   --until (a step to stop after)   --workers (all cores)
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -46,7 +47,9 @@ const GAMES = Number(flag('games', '20000'))
 const EVAL = Number(flag('eval', '3200'))
 const WINDOW = Number(flag('window', '0'))
 const EXPLORE = flag('explore', '0.03')
-const MARGIN = flag('margin', '0.01')
+/** how much say the network has in its seat (train/seat.ts, `say`): its own moves, answers to offers, offers of
+ *  its own, (calling off a swap: none), discards */
+const SAY = flag('say', '0.01:0.004:0.008:-1:0.004')
 const POINTS = flag('points', '0.5')
 /** the width of the network */
 const HIDDEN = flag('hidden', '512')
@@ -76,8 +79,9 @@ type Gen = {
   atTable: number | null
   gamesPerSec: number
   margin?: number
+  say?: string
 }
-type State = { gens: Gen[]; /** the best's games against three Experts, over every time it was measured */ pool?: { w: number; n: number } }
+type State = { gens: Gen[]; /** the best's games against three Experts, over every time it was measured */ pool?: { w: number; n: number; say?: string } }
 
 const statePath = join(dir, 'league.json')
 const file = (name: string) => join(dir, name)
@@ -148,7 +152,7 @@ async function main() {
     // ---- 1. play
     const n = gen === 0 ? FIRST : GAMES
     await report(s, gen === 0 ? `Generation 0: ${n} games between Experts` : `Generation ${gen}: ${n} games, the trained player among Experts`, prev?.gamesPerSec ?? 0)
-    const played = step('played', () => tsx('games.ts', [data, String(n), String(1000003 * (gen + 1)), '--explore', EXPLORE, '--workers', WORKERS, '--keep', '40', ...(gen === 0 ? [] : ['--net', latest, '--seats', 'mix', '--guided', MARGIN])]))
+    const played = step('played', () => tsx('games.ts', [data, String(n), String(1000003 * (gen + 1)), '--explore', EXPLORE, '--workers', WORKERS, '--keep', '40', ...(gen === 0 ? [] : ['--net', latest, '--seats', 'mix', '--guided', SAY])]))
     console.log(`gen ${gen}: ${played.games} games in ${played.secs.toFixed(0)}s (${played.gamesPerSec.toFixed(1)}/s), ${played.samples} positions${gen ? `, the trained player won ${played.netWins} where ${played.netFair.toFixed(0)} was its fair share` : ''}`)
     // ---- 2. learn (the newest file last: part of it is held back to test on)
     await report(s, `Generation ${gen}: learning`, played.gamesPerSec)
@@ -159,13 +163,15 @@ async function main() {
     // ---- 3. measure, on boards kept for this generation alone
     await report(s, `Generation ${gen}: against three Experts`, played.gamesPerSec)
     const boards = String(424242 + gen * 100003)
-    const m = step('m', () => tsx('vs-expert.ts', [cand, String(EVAL), boards, WORKERS, `guided:${MARGIN}`]))
+    const m = step('m', () => tsx('vs-expert.ts', [cand, String(EVAL), boards, WORKERS, `guided:${SAY}`]))
     // ---- 4. compare with the best so far, on the same boards
     const top = s.gens.filter((g) => g.best).pop()
     let ref: Record<string, number> | null = null
     if (top) {
-      ref = step('ref', () => tsx('vs-expert.ts', [file('best.net'), String(EVAL), boards, WORKERS, `guided:${MARGIN}`]))
-      const pool = (s.pool ??= { w: top.w, n: top.n })
+      ref = step('ref', () => tsx('vs-expert.ts', [file('best.net'), String(EVAL), boards, WORKERS, `guided:${SAY}`]))
+      // (readings taken with a different say in the seat don't count towards this one)
+      if (s.pool && (s.pool.say ?? String(top.margin ?? '')) !== SAY) s.pool = { w: 0, n: 0, say: SAY }
+      const pool = (s.pool ??= { w: top.w, n: top.n, say: SAY })
       pool.w += ref.w
       pool.n += ref.n
     }
@@ -175,7 +181,7 @@ async function main() {
     if (kept) copyFileSync(cand, latest)
     if (best) copyFileSync(cand, file('best.net'))
     if (best) for (const g of s.gens) g.best = false
-    if (best) s.pool = { w: m.w, n: m.n }
+    if (best) s.pool = { w: m.w, n: m.n, say: SAY }
     console.log(`  against three Experts: ${m.w}/${m.n} = ${(m.share * 100).toFixed(1)}% (90%: ${(m.lo * 100).toFixed(1)}–${(m.hi * 100).toFixed(1)})${ref ? `; the best so far (generation ${top!.gen}) on the same boards ${(ref.share * 100).toFixed(1)}%, over all its games ${(pooled * 100).toFixed(1)}%` : ''}${best ? ' · the new best' : kept ? '' : ' · set aside'}`)
     s.gens.push({
       gen,
@@ -193,7 +199,8 @@ async function main() {
       best,
       atTable: gen && played.netFair ? played.netWins / played.netFair : null,
       gamesPerSec: played.gamesPerSec,
-      margin: Number(MARGIN),
+      margin: Number(SAY.split(':')[0]),
+      say: SAY,
     })
     save(s)
     rmSync(stagePath, { force: true })

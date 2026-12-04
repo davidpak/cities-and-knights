@@ -249,17 +249,29 @@ npx tsx train/kleague.ts --gens 1 --say 0.02:0.004:0.008:0.004
 
 Against three Experts, 3,200 games on boards not played before (25% is level):
 
-| Generation | Games learned from | Its own moves only |
-|---|---|---|
-| 0 (Expert's games alone) | 20,000 | 44.1% |
-| 1 | 32,000 | 49.2% |
-| 2 | 44,000 | 51.0% |
+| Generation | Games learned from | The network's say | Wins |
+|---|---|---|---|
+| 0 (Expert's games alone) | 20,000 | its own moves | 44.1% |
+| 1 | 32,000 | its own moves | 49.2% |
+| 2 | 44,000 | its own moves | 51.0% |
+| 3 | 56,000 | and offers, answers, discards | 68.6% |
+| 4 | 68,000 | and offers, answers, discards | 68.7% |
 
-Generation 3, the first played and measured with all of that say (56,000 games): 68.6% (90% range 67.3 to 70.0).
+Generation 4's network is kept in the repo as `train/kbest.net`
+(`npx tsx train/kplay.ts vs train/kbest.net 3200 824254 --say 0.02:0.004:0.008:0.004`).
 
-With generation 2's network on one more set of boards: 51.0% with a say in its own moves (margin 0.02; 0.01 reads
-the same, 0.035 reads 44.8% and 0.05 reads 40.1%), 56.7% answering offers too, 63.9% making offers of its own,
-66.0% choosing its own discards. As in the base game, trading is where Expert has most to learn.
+What moved it: the say in trading. With generation 2's network on one set of boards: 51.0% with a say in its own
+moves, 56.7% answering offers too, 63.9% making offers of its own, 66.0% choosing its own discards. As in the
+base game, trading is where Expert has most to learn. Counted over 40 games, nearly all the network's changes
+are there (offers of its own, 184 of Expert's yeses made noes and 149 noes made yeses, 71 of 111 discards
+changed); in building and knights it overrules Expert two or three times a game.
+
+What did not, once generation 3 was in: another generation of 12,000 games (68.7% after 68.6%); the thresholds
+(the margin at 0.01 or 0.02, the trading thresholds from nothing to twice as wide: 66.0 to 68.7% on one set of
+boards, in no order); and a network taught half towards an earlier network's reading of each position
+(`learn --teacher`: 68.9% on two sets of boards where generation 4 read 68.7% on both). So this player has
+levelled off at about 68%, and what is left to gain is in the building, where the network seldom sees far enough
+past Expert to overrule it.
 
 ## Layout
 

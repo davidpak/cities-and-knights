@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  OFFER_MS, affordable, canAct, longestRun, canPlay, chaseSpots, citySpots, improveCost, knightMoves, knightSpots, bankLots, pickTargets, promoteSpots,
+  OFFER_MS, QUIET_AFTER_MS, QUIET_AFTER_ROLL_MS, affordable, canAct, longestRun, canPlay, chaseSpots, citySpots, improveCost, knightMoves, knightSpots, bankLots, pickTargets, promoteSpots, quietTable,
   roadSpots, robberSpots, settlementSpots, tradeRatios, wallSpots, type PickNeed, type View,
 } from '../../../shared/engine.ts'
 import { BARBARIAN_STEPS, CARD_TEXT, TRACK_GOOD, TRACK_LEVELS, TRACK_PERK, GOODS, KNIGHT_COST, PROGRESS, RESOURCES, TRACKS, TRACK_NAME, emptyHand, handSize, hasAll, type Card, type EventFace, type Good, type Hand, type Progress, type Resource, type Track } from '../../../shared/rules.ts'
@@ -72,6 +72,18 @@ export function Game({ view }: { view: View }) {
   const owe = ph.kind === 'discard' ? ph.owed[me] ?? 0 : 0
   // someone is sneaking a card of yours right now
   const beingRobbed = !!view.snatch && view.snatch.victim === me
+  // when the table will have settled from the last thing that happened (no card is sneaked before then)
+  const quietAt = useRef(0)
+  const seenEvent = useRef(-1)
+  const newest = view.events[view.events.length - 1]?.n ?? -1
+  useEffect(() => {
+    const rolled = view.events.some((e) => e.n > seenEvent.current && e.k === 'roll')
+    seenEvent.current = newest
+    quietAt.current = Date.now() + (rolled ? QUIET_AFTER_ROLL_MS : QUIET_AFTER_MS)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newest])
+  const toMeRef = useRef(toMe)
+  toMeRef.current = toMe
 
   const aspect = useAspect()
   const knightsMode = !!view.x
@@ -317,7 +329,7 @@ export function Game({ view }: { view: View }) {
     trayGive: (r: Good) => (owe ? setDrop(add(drop, r, -1)) : deal && setDeal({ ...deal, give: add(deal.give, r, -1) })),
     trayGet: (r: Good) => (counterFor ? setCounterFor({ ...counterFor, want: add(counterFor.want, r, -1) }) : deal && setDeal({ ...deal, get: add(deal.get, r, -1) })),
     trayAny: () => deal && setDeal({ ...deal, any: Math.max(0, (deal.any ?? 0) - 1) }),
-    snatch: (p: number) => void act({ type: 'snatch', victim: p }),
+    snatch: (p: number) => void (quietTable(view) && Date.now() >= quietAt.current && act({ type: 'snatch', victim: p })),
     // a piece dropped on the board: built at the nearest spot it can go, if one is close
     // a piece of your supply picked up: its spots light up (let go on one to build it there)
     holdPiece: (w: Build | null) => {
@@ -456,7 +468,7 @@ export function Game({ view }: { view: View }) {
   monopolyRef.current = monopoly
   selectedRef.current = selected
 
-  // keys: R roll, E end turn, Esc put everything back (or open the menu)
+  // keys: R roll, E end turn, X decline the top offer, Esc put everything back (or open the menu)
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -472,6 +484,10 @@ export function Game({ view }: { view: View }) {
         if (ph.kind === 'pick' && ph.step === 0 && mine) act({ type: 'cancelPick' })
         if (!busy) setHistory((h) => !h)
       }
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+      // (an offer is answered on anyone's turn: the one showing, the newest still waiting for an answer)
+      const top = toMeRef.current[toMeRef.current.length - 1]
+      if (e.key.toLowerCase() === 'x' && top) act({ type: 'declineOffer', id: top.id })
       if (!mine) return
       if (e.key.toLowerCase() === 'r' && ph.kind === 'roll') act({ type: 'roll' })
       if (e.key.toLowerCase() === 'e' && ph.kind === 'main') act({ type: 'endTurn' })

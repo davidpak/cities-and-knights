@@ -41,8 +41,9 @@ export const PERSONAS = ['steady', 'merchant', 'builder', 'warlord', 'grudge', '
 export type Persona = (typeof PERSONAS)[number]
 /** what a bot remembers between moves: the last event it read, its grudges, and its count of everyone's cards */
 export type Memory = { seen: number; grudge: number[]; est: Hand[]; unk: number[]; goal?: string }
-/** people: the seats played by people (offers that reach them are kept few) */
-export type Brain = { level: Level; persona: Persona; mem?: Memory; people?: number[] }
+/** people: the seats played by people (offers that reach them are kept few).
+ *  busy: the table hasn't settled from the last move (no card is sneaked until it has: engine.ts, quietTable) */
+export type Brain = { level: Level; persona: Persona; mem?: Memory; people?: number[]; busy?: boolean }
 
 export const brain = (level: Level = 'normal', persona: Persona = 'steady'): Brain => ({ level: level === 'master' ? 'expert' : level, persona })
 
@@ -405,7 +406,7 @@ export function botAction(s: S, p: number, rnd: () => number, b: Brain = brain()
   if (o) return answer(c, o)
 
   // a magpie, now and then, sneaks a card from someone holding plenty (on anyone's turn)
-  if (c.pe.snatch && ph.kind === 'main' && !s.snatch && s.snatched?.[p] !== s.turn && !s.offers.length) {
+  if (c.pe.snatch && !c.b.busy && ph.kind === 'main' && !s.snatch && s.snatched?.[p] !== s.turn && !s.offers.length) {
     const roll = ((s.turn * 2654435761 + p * 97) >>> 0) % 1000
     if (roll < c.pe.snatch * 1000) {
       const marks = s.players.map((_, i) => i).filter((i) => i !== p && countOf(s, i) >= 4)

@@ -7,7 +7,7 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
 import { io, type Socket } from 'socket.io-client'
 import { BOT_CAST, botAction, brain, type Brain, type Level } from '../../shared/bot.ts'
-import { OFFER_MS, apply, newGame, viewFor, type Action, type GameState, type View } from '../../shared/engine.ts'
+import { OFFER_MS, QUIET_AFTER_MS, QUIET_AFTER_ROLL_MS, apply, newGame, quietTable, viewFor, type Action, type GameState, type View } from '../../shared/engine.ts'
 import type { Ack, ClientToServer, RoomInfo, ServerToClient } from '../../shared/protocol.ts'
 import type { Progress } from '../../shared/rules.ts'
 
@@ -115,9 +115,11 @@ export async function tryAct(a: Action): Promise<string | null> {
   if (store.solo) {
     if (!solo) return 'No game.'
     const who = solo.players.findIndex((x) => x.id === 'you')
+    const rolls = solo.rolls
     const r = apply(solo, who, a)
     if (!r.ok) return r.error.replace(/\.$/, '')
     solo = r.state
+    soloBusy(rolls)
     soloPublish()
     return null
   }
@@ -134,7 +136,8 @@ export async function act(a: Action): Promise<boolean> {
     return ok
   }
   const r = await call('game:action', a)
-  if (!r.ok) toast(r.error.replace(/\.$/, ''))
+  // (a card that can't be sneaked just now simply stays put)
+  if (!r.ok && a.type !== 'snatch') toast(r.error.replace(/\.$/, ''))
   return r.ok
 }
 
@@ -149,6 +152,14 @@ const autoStop = () => {
   return n > 0 && (solo?.turn ?? 0) >= n
 }
 let soloTimer: ReturnType<typeof setTimeout> | undefined
+/** until when the table is busy with the last move: no card is sneaked before then (engine.ts, quietTable) */
+let soloBusyUntil = 0
+function soloBusy(rollsBefore: number) {
+  const ms = (solo?.rolls ?? 0) > rollsBefore ? QUIET_AFTER_ROLL_MS : QUIET_AFTER_MS
+  const until = (soloBusyUntil = Date.now() + ms)
+  // (once it has settled, the bots look again: one of them may have been waiting for the quiet)
+  setTimeout(() => solo && soloBusyUntil === until && soloPublish(), ms + 30)
+}
 /** (?test: a browser test may hold the bots still, to look at a moment) */
 let held = false
 if (typeof window !== 'undefined' && /[?&]test/.test(location.search))
@@ -180,6 +191,8 @@ function soloPublish() {
   const g = solo
   // (?test&auto: a bot plays your seat too, for looking at a game in progress)
   const auto = AUTO && !autoStop()
+  const busy = Date.now() < soloBusyUntil
+  g.players.forEach((_, i) => (soloBrain(i).busy = busy))
   const next = g.players.map((_, i) => i).find((i) => (auto || i !== you) && botAction(viewFor(g, i), i, Math.random, soloBrain(i)) !== null)
   if (next === undefined || held) return
   soloTimer = setTimeout(() => {
@@ -233,12 +246,16 @@ if (typeof window !== 'undefined' && /[?&]test/.test(location.search))
 function soloAct(p: number, a: Action, bot = false): boolean {
   if (!solo) return false
   const who = bot ? p : solo.players.findIndex((x) => x.id === 'you')
+  // a card is sneaked only off a quiet table
+  if (a.type === 'snatch' && (!quietTable(solo) || Date.now() < soloBusyUntil)) return false
+  const rolls = solo.rolls
   const r = apply(solo, who, a)
   if (!r.ok) {
-    if (!bot) toast(r.error.replace(/\.$/, ''))
+    if (!bot && a.type !== 'snatch') toast(r.error.replace(/\.$/, ''))
     return false
   }
   solo = r.state
+  soloBusy(rolls)
   soloPublish()
   return true
 }

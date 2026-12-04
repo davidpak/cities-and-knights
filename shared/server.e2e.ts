@@ -117,10 +117,30 @@ for (const junk of [null, 42, 'x', {}, { type: 7 }, { type: 'buildRoad', edge: 9
 check(true, 'every bad move turned away')
 check(((await (await fetch(URL + '/health')).json()) as { ok: boolean }).ok, 'the server is still up')
 
+console.log('a card is sneaked only off a quiet table')
+{
+  // Alice's turn, the dice rolled, nothing on offer, a few rounds in (so there are cards about)
+  const quiet = () => a.view!.phase.kind === 'main' && a.view!.current === a.view!.you && !a.view!.offers.length
+  await play([a, b], () => quiet() && a.view!.turn >= 8 && a.view!.players.some((p, i) => i !== a.view!.you && (p as { handCount?: number }).handCount! > 1))
+  const victim = a.view!.players.findIndex((p, i) => i !== a.view!.you && (p as { handCount?: number }).handCount! > 1)
+  const sneak = () => ask(a, 'game:action', { type: 'snatch', victim })
+  check(!(await sneak()).ok, 'not while the last move is still settling')
+  // (the bot may sneak one itself once it's quiet, which makes the table busy again: a few tries)
+  let went = false
+  for (let k = 0; k < 6 && !went && quiet(); k++) {
+    await wait(k ? 2700 : 4700)
+    went = (await sneak()).ok
+  }
+  check(went, 'once the table is quiet, it goes')
+  check(!(await ask(b, 'game:action', { type: 'snatch', victim: a.view!.you })).ok, 'and nobody else sneaks one while that is going on')
+}
+
 console.log('game 1')
 const moves1 = await play([a, b])
 check(a.view!.phase.kind === 'over', `game 1 ends (${moves1} moves by people)`)
-check(b.view!.phase.kind === 'over', 'Bob sees it end too')
+// (his last view is a moment behind hers when it was her move that ended it)
+await until(() => b.view?.phase.kind === 'over', 'Bob sees it end too', 3000)
+check(true, 'Bob sees it end too')
 check(a.view!.players.find((p) => p.name === 'Bob')?.hand === null, "Alice can't see Bob's hand")
 
 console.log('again')
@@ -136,7 +156,8 @@ await until(() => a.room!.game !== game1 && a.view && a.view.phase.kind === 'set
 check(a.room!.game > game1, 'a new game number')
 
 console.log('a restart mid-game')
-await play([a, b], () => (a.view?.turn ?? 0) >= 4)
+// (stopped where a person is to roll: a bot would play on the moment the server is back, as it should)
+await play([a, b], () => (a.view?.turn ?? 0) >= 4 && a.view!.phase.kind === 'roll' && /^(Alice|Bob)$/.test(a.view!.players[a.view!.current].name))
 const before = a.view!
 await stopServer()
 await until(() => !a.s.connected, 'clients notice')

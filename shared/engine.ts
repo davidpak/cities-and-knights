@@ -585,6 +585,16 @@ export function bankLots(s: Readable & { bank: Hand }, p: number, give: Partial<
   return paid.map((l, i) => ({ ...l, get: taken[i] }))
 }
 
+/**
+ * A card is sneaked only off a quiet table: nobody in the middle of anything. The rules know part of that (the main
+ * phase, no offer open, no other card being sneaked). The rest is time, kept by whoever runs the game (the server,
+ * or alone the browser): after anything happens the table is busy for as long as its dice, cards and pieces are
+ * on the move.
+ */
+export const QUIET_AFTER_MS = 2500
+export const QUIET_AFTER_ROLL_MS = 4500
+export const quietTable = (s: { phase: { kind: string }; offers: unknown[]; snatch: unknown }) => s.phase.kind === 'main' && !s.offers.length && !s.snatch
+
 /** what a waiting progress card may be pointed at now */
 export function pickTargets(s: Readable & { tiles: Tile[]; players: { points?: number }[] }, p: number): (number | Good)[] {
   const ph = s.phase

@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { Server, type Socket } from 'socket.io'
 import { BOT_CAST, LEVELS, botAction, brain, type Brain, type Level } from '../shared/bot.ts'
 import { trainedMove, trainedReady, type Mind } from './trained.ts'
-import { OFFER_MS, apply, newGame, viewFor, type Action, type GameState } from '../shared/engine.ts'
+import { OFFER_MS, QUIET_AFTER_MS, QUIET_AFTER_ROLL_MS, apply, newGame, quietTable, viewFor, type Action, type GameState } from '../shared/engine.ts'
 import { closeRecord, startRecord, type GameRecord } from '../shared/record.ts'
 import { MAX_SEATS, NAME_MAX, type Ack, type ClientToServer, type RoomInfo, type Seat, type ServerToClient } from '../shared/protocol.ts'
 
@@ -39,6 +39,8 @@ type Room = {
   /** which game this is in the room (1, 2, …): timers from an earlier one check it and stand down */
   gen: number
   brains: Record<string, Brain>
+  /** until when the table is busy with the last move (no card is sneaked before then) */
+  busyUntil?: number
   /** what each Master seat remembers this game (server/trained.ts) */
   minds?: Record<string, Mind>
   /** the game under way, as it will be kept: every move so far (and whose seat is whose, by id) */
@@ -244,6 +246,9 @@ function send(r: Room) {
 /** a move, by anyone (a person, a bot, the server's own timers); the room hears of it */
 function settle(r: Room, p: number, a: Action): { ok: true } | { ok: false; error: string } {
   if (!r.game) return { ok: false, error: 'No game.' }
+  // a card is sneaked only off a quiet table: nothing open, and the last move's cards and pieces at rest
+  if (a.type === 'snatch' && (!quietTable(r.game) || Date.now() < (r.busyUntil ?? 0))) return { ok: false, error: 'Not now.' }
+  const rolls = r.game.rolls
   let res
   try {
     res = apply(r.game, p, a)
@@ -255,8 +260,13 @@ function settle(r: Room, p: number, a: Action): { ok: true } | { ok: false; erro
   r.game = res.state
   r.record?.steps.push([p, a])
   if (r.game.phase.kind === 'over') keepRecord(r)
+  const busy = r.game.rolls > rolls ? QUIET_AFTER_ROLL_MS : QUIET_AFTER_MS
+  r.busyUntil = Date.now() + busy
   send(r)
   if (a.type === 'snatch') armSnatch(r)
+  // (once the table has settled, the bots look again: one of them may have been waiting for the quiet)
+  const until = r.busyUntil
+  later(r, busy + 30, () => r.busyUntil === until && scheduleBots(r))
   return { ok: true }
 }
 
@@ -299,6 +309,7 @@ function armSnatch(r: Room) {
 function brainOf(r: Room, seat: Seat): Brain {
   const b = (r.brains[seat.id] ??= brain(seat.level ?? 'normal', seat.persona ?? 'steady'))
   b.people = r.game ? r.game.players.map((pl, i) => (r.seats.find((x) => x.id === pl.id)?.bot ? -1 : i)).filter((i) => i >= 0) : []
+  b.busy = Date.now() < (r.busyUntil ?? 0)
   return b
 }
 

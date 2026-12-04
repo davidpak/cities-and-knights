@@ -5,10 +5,10 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  OFFER_MS, affordable, canAct, longestRun, canPlay, chaseSpots, citySpots, improveCost, knightMoves, knightSpots, pickTargets, promoteSpots,
+  OFFER_MS, affordable, canAct, longestRun, canPlay, chaseSpots, citySpots, improveCost, knightMoves, knightSpots, bankLots, pickTargets, promoteSpots,
   roadSpots, robberSpots, settlementSpots, tradeRatios, wallSpots, type PickNeed, type View,
 } from '../../../shared/engine.ts'
-import { BARBARIAN_STEPS, CARD_TEXT, TRACK_GOOD, TRACK_LEVELS, TRACK_PERK, GOODS, KNIGHT_COST, PROGRESS, RESOURCES, TRACKS, TRACK_NAME, emptyHand, handSize, hasAll, type Card, type Good, type Hand, type Progress, type Resource, type Track } from '../../../shared/rules.ts'
+import { BARBARIAN_STEPS, CARD_TEXT, TRACK_GOOD, TRACK_LEVELS, TRACK_PERK, GOODS, KNIGHT_COST, PROGRESS, RESOURCES, TRACKS, TRACK_NAME, emptyHand, handSize, hasAll, type Card, type EventFace, type Good, type Hand, type Progress, type Resource, type Track } from '../../../shared/rules.ts'
 import { PLAYER, TRACK_COLOR } from '../lib/palette.ts'
 import { act, playerId, room, tryAct, useStore } from '../net.ts'
 import { GLOW_AT, type PickKind, type Picking } from '../three/Board.tsx'
@@ -16,7 +16,7 @@ import { useProjector } from '../three/labels.ts'
 import { TRAY_FLOOR, TableView, packHand, trayStacks, type TrayContents } from '../three/table/Table.tsx'
 import { CARD, TRAY, layoutFor, raidToTable, seatParts, type Spot } from '../three/table/layout.ts'
 import { edgeAt, vertexAt } from '../three/spec.ts'
-import { SHIELD } from '../lib/icons.ts'
+import { GATE, SHIELD, SHIP } from '../lib/icons.ts'
 import { faceURL, paintFace } from '../three/table/faces.ts'
 import { publishState } from '../three/TestHook.tsx'
 import { Bundle, Icon, PieceIcon } from './Cards.tsx'
@@ -40,7 +40,7 @@ const PICK_WORDS: Record<PickNeed, string> = {
   resource: 'Pick resource',
   commodity: 'Pick commodity',
   good: 'Pick card type',
-  number: 'Pick number',
+  die: 'Pick dice',
   myCity: 'Pick city',
   mySettlement: 'Pick settlement',
   token: 'Pick token',
@@ -86,7 +86,7 @@ export function Game({ view }: { view: View }) {
   // a player's tag tapped: everything about them, in a small card
   const [playerCard, setPlayerCard] = useState<number | null>(null)
   // (a phone: the bank, open in the middle; what's picked to give and to get)
-  const [bankOpen, setBankOpen] = useState<{ give: Good | null; get: Good | null } | null>(null)
+  const [bankOpen, setBankOpen] = useState<BankPick | null>(null)
   const [tab, setTab] = useState<'History' | 'Costs' | 'Rules'>('History')
   // a card played, tapped in the history: the card, and what it did
   const [played, setPlayed] = useState<View['events'][number] | null>(null)
@@ -165,8 +165,6 @@ export function Game({ view }: { view: View }) {
         case 'hex':
         case 'token':
           return { kind: 'hex', spots: t }
-        case 'number':
-          return { kind: 'hex', spots: view.tiles.map((tile, i) => ({ tile, i })).filter(({ tile }) => tile.number !== null && t.includes(tile.number)).map(({ i }) => i) }
         case 'road':
           return { kind: 'edge', spots: t }
         case 'enemyKnight':
@@ -200,8 +198,7 @@ export function Game({ view }: { view: View }) {
   const onPick = async (kind: PickKind, id: number) => {
     if (ph.kind === 'pillage') return void act({ type: 'pillage', vertex: id })
     if (pickPhase) {
-      const target = pickPhase.need === 'number' ? view.tiles[id].number! : id
-      await act({ type: 'pick', target })
+      await act({ type: 'pick', target: id })
       return
     }
     if (kind === 'quiet') {
@@ -356,7 +353,7 @@ export function Game({ view }: { view: View }) {
       // tapped already picked (and the best card to pay with), so a slip of the finger trades nothing
       if (layout.portrait) {
         const pay = bankKinds.filter((k) => k !== r && hand[k] >= ratios[k]).sort((a, b) => ratios[a] - ratios[b] || hand[b] - hand[a])[0] ?? null
-        return setBankOpen({ give: pay, get: r })
+        return setBankOpen({ give: pay, get: [r] })
       }
       // one tap: on the tray's far side, to ask for (or to buy with ✓); a quick second tap: straight from the bank
       const now = Date.now()
@@ -573,10 +570,10 @@ export function Game({ view }: { view: View }) {
           onCancel={pickPhase.step === 0 ? () => act({ type: 'cancelPick' }) : undefined}
         />
       )}
-      {pickPhase && pickPhase.need === 'number' && (
+      {pickPhase && pickPhase.need === 'die' && (
         <Chooser
           title={PROGRESS[pickPhase.card].name}
-          numbers={(targets as number[]).map((n) => ({ n, go: () => act({ type: 'pick', target: n }) }))}
+          dice={{ kind: pickPhase.step === 0 ? 'red' : 'yellow', set: pickPhase.step === 1 ? pickPhase.data[0] : undefined, faces: (targets as number[]).map((n) => ({ n, go: () => act({ type: 'pick', target: n }) })) }}
           onCancel={pickPhase.step === 0 ? () => act({ type: 'cancelPick' }) : undefined}
         />
       )}
@@ -594,11 +591,13 @@ export function Game({ view }: { view: View }) {
           pick={bankOpen}
           onPick={setBankOpen}
           onTrade={async () => {
-            if (!bankOpen.give || !bankOpen.get) return
-            if (await act({ type: 'bankTrade', give: bankOpen.give, get: bankOpen.get })) setBankOpen({ give: null, get: null })
+            const { give, get } = bankOpen
+            if (!give || !get.length) return
+            const lots = { give: { [give]: tradeRatios(view, me)[give] * get.length }, get: get.reduce((h, r) => add(h, r), emptyHand()) }
+            if (await act({ type: 'bankDeal', ...lots })) setBankOpen({ give: null, get: [] })
           }}
           onAsk={() => {
-            if (bankOpen.get) openDeal({ get: add(deal?.get ?? emptyHand(), bankOpen.get) })
+            if (bankOpen.get.length) openDeal({ get: bankOpen.get.reduce((h, r) => add(h, r), deal?.get ?? emptyHand()) })
             setBankOpen(null)
           }}
           onClose={() => setBankOpen(null)}
@@ -784,7 +783,7 @@ function Lines(props: { view: View; plenty: Resource[] | null; monopoly: boolean
       </>
     )
     // (a choice shown in the middle has its own ✕)
-    cancel = ph.step === 0 && !['resource', 'commodity', 'good', 'player', 'number', 'theirCard'].includes(ph.need)
+    cancel = ph.step === 0 && !['resource', 'commodity', 'good', 'player', 'die', 'theirCard'].includes(ph.need)
   }
   if (ph.kind === 'progressDiscard') todo = progressOwed ? `Discard ${progressOwed} progress` : 'Discarding…'
   if (ph.kind === 'over') todo = <>{<Who view={view} p={ph.winner} />} wins</>
@@ -910,13 +909,11 @@ function Labels({ view, layout, hand, tray, onPlayer }: { view: View; layout: Re
 
 type TrayActs = { ok: (() => void) | null; no: (() => void) | null; okLive: boolean; okWord: string; noWord: string }
 /** what the tray's two buttons do now (and what they say, where there's room to say it) */
-/** a tray that is exactly one bank trade (n of one kind at your rate, for one card, nobody picked): what it is */
-function bankDeal(view: View, deal: Deal): { give: Good; get: Good } | null {
+/** a tray that is bank trades and nothing else (each kind put down in whole lots at your rate for it, a card for
+ *  each lot, nobody picked): what goes each way */
+function bankDeal(view: View, deal: Deal): { give: Hand; get: Hand } | null {
   if (typeof deal.to === 'number' || deal.any) return null
-  const gives = GOODS.filter((r) => deal.give[r] > 0)
-  const gets = GOODS.filter((r) => deal.get[r] > 0)
-  if (gives.length !== 1 || gets.length !== 1 || deal.get[gets[0]] !== 1 || gives[0] === gets[0]) return null
-  return deal.give[gives[0]] === tradeRatios(view, view.you)[gives[0]] && view.bank[gets[0]] > 0 ? { give: gives[0], get: gets[0] } : null
+  return Array.isArray(bankLots(view, view.you, deal.give, deal.get)) ? { give: deal.give, get: deal.get } : null
 }
 
 function trayActs({ view, deal, setDeal, owe, drop }: { view: View; deal: Deal | null; setDeal: (d: Deal | null) => void; owe: number; drop: Hand }): TrayActs {
@@ -926,14 +923,14 @@ function trayActs({ view, deal, setDeal, owe, drop }: { view: View; deal: Deal |
     // for the next one
     return {
       ok: () => {
-        // exactly the bank's rate of one kind for one card (and not meant for a player): that's a bank trade
+        // whole lots at the bank's rates, a card for each (and not meant for a player): that's the bank's
         const bank = bankDeal(view, deal)
-        if (bank) return void act({ type: 'bankTrade', ...bank }).then((ok) => ok && setDeal(null))
+        if (bank) return void act({ type: 'bankDeal', ...bank }).then((ok) => ok && setDeal(null))
         void act({ type: 'offerTrade', give: deal.give, get: deal.get, any: deal.any ?? 0, ...(typeof deal.to === 'number' ? { to: deal.to } : {}) }).then((ok) => ok && setDeal(null))
       },
       // (nothing given: a request, the others say what they'd want for it)
       okLive: (handSize(deal.give) > 0 ? handSize(deal.get) + (deal.any ?? 0) > 0 : handSize(deal.get) > 0 && !deal.any) && !GOODS.some((r) => deal.give[r] && deal.get[r]),
-      okWord: handSize(deal.give) ? 'Offer' : 'Ask',
+      okWord: bankDeal(view, deal) ? 'Bank' : handSize(deal.give) ? 'Offer' : 'Ask',
       no: () => setDeal(null),
       noWord: 'Clear',
     }
@@ -1348,11 +1345,19 @@ function TrackZoom({ track, level, onClose, onImprove, why }: { track: Track; le
 
 // ---------------------------------------------------------------- the bank, open in the middle (a phone)
 
-function BankPanel({ view, hand, kinds, pick, onPick, onTrade, onAsk, onClose }: { view: View; hand: Hand; kinds: readonly Good[]; pick: { give: Good | null; get: Good | null }; onPick: (p: { give: Good | null; get: Good | null }) => void; onTrade: () => void; onAsk: () => void; onClose: () => void }) {
+type BankPick = { give: Good | null; get: Good[] }
+function BankPanel({ view, hand, kinds, pick, onPick, onTrade, onAsk, onClose }: { view: View; hand: Hand; kinds: readonly Good[]; pick: BankPick; onPick: (p: BankPick) => void; onTrade: () => void; onAsk: () => void; onClose: () => void }) {
   const ratios = tradeRatios(view, view.you)
   const payable = kinds.filter((r) => hand[r] >= ratios[r])
   const gettable = kinds.filter((r) => view.bank[r] > 0)
-  const ready = !!pick.give && !!pick.get && pick.give !== pick.get
+  // (as many cards as the kind given pays for: a tap adds one, and past that the first one picked makes way)
+  const lots = (g: Good | null) => (g ? Math.max(1, Math.floor(hand[g] / ratios[g])) : 1)
+  const took = (r: Good) => pick.get.filter((g) => g === r).length
+  const take = (r: Good) => {
+    const get = [...pick.get, r].filter((g, i, all) => all.slice(0, i + 1).filter((x) => x === g).length <= view.bank[g])
+    onPick({ give: pick.give, get: get.slice(-lots(pick.give)) })
+  }
+  const ready = !!pick.give && pick.get.length > 0
   // (the tap that opened it ends in a click on the backdrop, which mustn't close it: only a press begun there does)
   const down = useRef(false)
   return (
@@ -1362,7 +1367,7 @@ function BankPanel({ view, hand, kinds, pick, onPick, onTrade, onAsk, onClose }:
       <div className="ch-cards">
         {payable.length ? (
           payable.map((r) => (
-            <button key={r} className={`ch-card ${pick.give === r ? 'sel' : ''}`} style={{ backgroundImage: `url(${faceURL(`res:${r}`)})` }} onClick={() => onPick({ give: r, get: pick.get === r ? null : pick.get })} aria-label={`Give ${ratios[r]} ${r}`}>
+            <button key={r} className={`ch-card ${pick.give === r ? 'sel' : ''}`} style={{ backgroundImage: `url(${faceURL(`res:${r}`)})` }} onClick={() => onPick({ give: r, get: pick.get.filter((g) => g !== r).slice(-lots(r)) })} aria-label={`Give ${ratios[r]} ${r}`}>
               <span className="bp-rate">{ratios[r]}:1</span>
             </button>
           ))
@@ -1373,22 +1378,30 @@ function BankPanel({ view, hand, kinds, pick, onPick, onTrade, onAsk, onClose }:
       <div className="bp-label">Get</div>
       <div className="ch-cards">
         {gettable.map((r) => (
-          <button key={r} className={`ch-card ${pick.get === r ? 'sel' : ''}`} disabled={r === pick.give} style={{ backgroundImage: `url(${faceURL(`res:${r}`)})` }} onClick={() => onPick({ give: pick.give, get: r })} aria-label={`Get ${r}`} />
+          <button key={r} className={`ch-card ${took(r) ? 'sel' : ''}`} disabled={r === pick.give} style={{ backgroundImage: `url(${faceURL(`res:${r}`)})` }} onClick={() => take(r)} aria-label={`Get ${r}`}>
+            {took(r) > 1 && <span className="bp-rate">{took(r)}</span>}
+          </button>
         ))}
       </div>
       <div className="zoom-row">
         <button className="zoom-btn go" disabled={!ready} onClick={onTrade}>
           {ready ? (
             <>
-              {ratios[pick.give!]} <Icon r={pick.give!} size={18} color="#fff" /> → 1 <Icon r={pick.get!} size={18} color="#fff" />
+              {ratios[pick.give!] * pick.get.length} <Icon r={pick.give!} size={18} color="#fff" /> →
+              {pick.get.map((r, i) => (
+                <Icon key={i} r={r} size={18} color="#fff" />
+              ))}
             </>
           ) : (
             'Trade'
           )}
         </button>
         {/* (or ask the others for it: onto the tray, to send with its check) */}
-        <button className="zoom-btn" disabled={!pick.get} onClick={onAsk}>
-          Ask {pick.get && <Icon r={pick.get} size={18} />}
+        <button className="zoom-btn" disabled={!pick.get.length} onClick={onAsk}>
+          Ask
+          {pick.get.map((r, i) => (
+            <Icon key={i} r={r} size={18} />
+          ))}
         </button>
         <button className="zoom-btn" onClick={onClose} aria-label="Close">
           ✕
@@ -1400,8 +1413,8 @@ function BankPanel({ view, hand, kinds, pick, onPick, onTrade, onAsk, onClose }:
 
 // ---------------------------------------------------------------- a choice, in the middle
 
-/** pick one: cards (a resource, a commodity), players, or numbers; ✕ backs out where that's allowed */
-function Chooser({ title, cards, players, numbers, view, onCancel }: { title: string; cards?: { key: string; look: string; go: () => void }[]; players?: { p: number; go: () => void }[]; numbers?: { n: number; go: () => void }[]; view?: View; onCancel?: () => void }) {
+/** pick one: cards (a resource, a commodity), players, or a die's face; ✕ backs out where that's allowed */
+function Chooser({ title, cards, players, dice, view, onCancel }: { title: string; cards?: { key: string; look: string; go: () => void }[]; players?: { p: number; go: () => void }[]; dice?: { kind: 'red' | 'yellow'; set?: number; faces: { n: number; go: () => void }[] }; view?: View; onCancel?: () => void }) {
   return (
     <div className="fan-back must chooser">
       <div className="must-head">{title}</div>
@@ -1421,14 +1434,22 @@ function Chooser({ title, cards, players, numbers, view, onCancel }: { title: st
           ))}
         </div>
       )}
-      {numbers && (
-        <div className="ch-numbers">
-          {numbers.map(({ n, go }) => (
-            <button key={n} className={`ch-number ${n === 6 || n === 8 ? 'red' : ''}`} onClick={go}>
-              {n}
-            </button>
-          ))}
-        </div>
+      {dice && (
+        <>
+          {/* (the red die, once chosen, stays in sight above the yellow ones) */}
+          {dice.set !== undefined && (
+            <div className="ch-dice set">
+              <DieFace v={dice.set} kind="red" />
+            </div>
+          )}
+          <div className="ch-dice">
+            {dice.faces.map(({ n, go }) => (
+              <button key={n} className="ch-die" onClick={go} aria-label={`${dice.kind} ${n}`}>
+                <DieFace v={n} kind={dice.kind} />
+              </button>
+            ))}
+          </div>
+        </>
       )}
       {onCancel && (
         <button className="zoom-btn" onClick={onCancel} aria-label="Back">
@@ -1579,6 +1600,16 @@ function DieFace({ v, kind }: { v: number; kind: 'plain' | 'red' | 'yellow' }) {
   )
 }
 
+/** the event die's face: the barbarians' ship, or a gate in its track's colour */
+function EventFaceDie({ face }: { face: EventFace }) {
+  return (
+    <span className="die event">
+      <svg viewBox="0 0 24 24" aria-label={face}>
+        <path d={face === 'ship' ? SHIP : GATE} fill={face === 'ship' ? '#2a1d13' : TRACK_COLOR[face]} />
+      </svg>
+    </span>
+  )
+}
 
 /** once the dice have landed: what was rolled, big in the middle, for a moment (the dice in their tray are small) */
 function RollFlash({ view, layout }: { view: View; layout: ReturnType<typeof layoutFor> }) {
@@ -1621,6 +1652,7 @@ function RollFlash({ view, layout }: { view: View; layout: ReturnType<typeof lay
       <div className="rf-row">
         <DieFace v={a} kind={x ? 'red' : 'plain'} />
         <DieFace v={b} kind={x ? 'yellow' : 'plain'} />
+        {face && <EventFaceDie face={face} />}
         <b className={`rf-total ${total === 7 ? 'seven' : ''}`}>{total}</b>
       </div>
       {note && (

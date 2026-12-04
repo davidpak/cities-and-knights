@@ -3,7 +3,7 @@
  * base game). Where the network sees another move better by more than a margin, the turn is rehearsed to its end
  * both ways (Expert playing the rest), and the better ending decides.
  */
-import { botAction, brain } from '../shared/bot.ts'
+import { botAction, brain, type Brain } from '../shared/bot.ts'
 import { apply, glance, isRequest, victoryPoints, winPoints, type Action, type GameState } from '../shared/engine.ts'
 import { GOODS, emptyHand, handSize, hasAll, type Good, type Hand } from '../shared/rules.ts'
 import { blind, choices, CHOICE_TYPES, kencode, KFEATURES } from './knights.ts'
@@ -54,8 +54,9 @@ const OFFERS_A_TURN = 3
  *   offers   offers of its own
  *   discard  which cards go to a seven
  * Written `margin:answers:offers:discard`, the later ones left out when unused ("0.02", "0.02:0.004:0.008:0.004").
+ * `most`: how many offers of its own it may make in a turn (three, unless said: fewer at a table with people).
  */
-export type KSay = { margin: number; answers: number; offers: number; discard: number }
+export type KSay = { margin: number; answers: number; offers: number; discard: number; most?: number }
 export function ksay(spec: string | number): KSay {
   const [margin = 0.02, answers = -1, offers = -1, discard = -1] = String(spec).split(':').filter((x) => x !== '').map(Number)
   return { margin, answers, offers, discard }
@@ -119,8 +120,8 @@ function discard(net: Net, s: GameState, p: number, a: Action & { type: 'discard
  * after it looks better than the hand now by more than `by`. A few a turn, never the same one twice; Expert settles
  * it with whoever says yes.
  */
-function swap(net: Net, s: GameState, p: number, m: KMemo, by: number): Action | null {
-  if (m.asked.length >= OFFERS_A_TURN) return null
+function swap(net: Net, s: GameState, p: number, m: KMemo, by: number, most = OFFERS_A_TURN): Action | null {
+  if (m.asked.length >= most) return null
   const hand = s.players[p].hand
   // (looked at already, with this hand and these offers made: nothing new to find)
   const sig = `${s.turn}:${GOODS.map((g) => hand[g]).join()}:${m.asked.length}`
@@ -145,16 +146,17 @@ function swap(net: Net, s: GameState, p: number, m: KMemo, by: number): Action |
 }
 
 /** Expert's move, or the network's where it sees one better by more than its say (`out.swapped`: one of Expert's
- *  own moves was overruled) */
-export function kguided(net: Net, s: GameState, p: number, rnd: () => number, say: KSay, m: KMemo, out?: { swapped: boolean }): Action | null {
+ *  own moves was overruled). `mind`: the Expert whose move it is (its own memory and manner, at a table on the
+ *  site); rehearsals use a plain one. */
+export function kguided(net: Net, s: GameState, p: number, rnd: () => number, say: KSay, m: KMemo, out?: { swapped: boolean }, mind: Brain = expert): Action | null {
   const { margin } = say
   if (out) out.swapped = false
-  const a = botAction(glance(s, p), p, rnd, expert)
+  const a = botAction(glance(s, p), p, rnd, mind)
   if (m.turn !== s.turn) (m.turn = s.turn), (m.n = 0), (m.asked = []), (m.looked = '')
   if (say.answers >= 0 && a && (a.type === 'acceptOffer' || a.type === 'declineOffer')) return answer(net, s, p, a, say.answers)
   if (say.discard >= 0 && a?.type === 'discard') return discard(net, s, p, a, say.discard)
   if (say.offers >= 0 && a && CHOICE_TYPES.has(a.type) && s.phase.kind === 'main' && s.current === p && !s.offers.length && !s.snatch) {
-    const o = swap(net, s, p, m, say.offers)
+    const o = swap(net, s, p, m, say.offers, say.most)
     if (o) return o
   }
   if (!a || !CHOICE_TYPES.has(a.type) || s.offers.length || s.snatch || blind(s, a)) return a

@@ -75,7 +75,7 @@ export type Expansion = {
 }
 
 /** what a progress card is waiting for */
-export type PickNeed = 'hex' | 'road' | 'enemyKnight' | 'knightSpot' | 'player' | 'resource' | 'commodity' | 'good' | 'number' | 'myCity' | 'mySettlement' | 'token' | 'theirCard'
+export type PickNeed = 'hex' | 'road' | 'enemyKnight' | 'knightSpot' | 'player' | 'resource' | 'commodity' | 'good' | 'die' | 'myCity' | 'mySettlement' | 'token' | 'theirCard'
 
 export type Phase =
   | { kind: 'setup'; round: 1 | 2; step: 'settlement' | 'road'; settlement?: number }
@@ -225,6 +225,8 @@ export type Action =
   | { type: 'playYearOfPlenty'; take: [Resource, Resource] }
   | { type: 'playMonopoly'; resource: Resource }
   | { type: 'bankTrade'; give: Good; get: Good }
+  /** several bank trades at once: each kind given in whole lots at its rate, one card taken for each lot */
+  | { type: 'bankDeal'; give: Partial<Hand>; get: Partial<Hand> }
   | { type: 'offerTrade'; give: Hand; get: Hand; to?: number; any?: number }
   /** without an id: all of yours */
   | { type: 'cancelOffer'; id?: number }
@@ -558,6 +560,31 @@ export function openRoads(s: Readable): number[] {
     .map(({ e }) => e)
 }
 
+/**
+ * Cards put down for cards from the bank, as the single trades they come to: each kind given must be whole lots at
+ * the player's rate for it (a port, the trader, 4 for 1), and one card is taken for each lot. Or why it won't go.
+ */
+export function bankLots(s: Readable & { bank: Hand }, p: number, give: Partial<Hand>, get: Partial<Hand>): { give: Good; count: number; get: Good }[] | string {
+  const kinds: readonly Good[] = s.mode === 'knights' ? GOODS : RESOURCES
+  const whole = (h: Partial<Hand>) => h && typeof h === 'object' && GOODS.every((g) => Number.isInteger(h[g] ?? 0) && (h[g] ?? 0) >= 0 && (kinds.includes(g) || !h[g]))
+  if (!whole(give) || !whole(get)) return 'That is not a trade.'
+  if (kinds.some((g) => give[g] && get[g])) return 'Pick different kinds of card.'
+  const ratios = tradeRatios(s, p)
+  const hand = s.players[p].hand
+  const paid: { give: Good; count: number }[] = []
+  for (const g of kinds) {
+    const n = give[g] ?? 0
+    if (!n) continue
+    if (n % ratios[g]) return `${g} trades ${ratios[g]} for 1.`
+    if (!hand || hand[g] < n) return `You need ${n} ${g}.`
+    for (let k = 0; k < n / ratios[g]; k++) paid.push({ give: g, count: ratios[g] })
+  }
+  const taken = kinds.flatMap((g) => Array<Good>(get[g] ?? 0).fill(g))
+  if (!paid.length || paid.length !== taken.length) return 'That is not a trade.'
+  for (const g of kinds) if ((get[g] ?? 0) > s.bank[g]) return `The bank has no ${g}.`
+  return paid.map((l, i) => ({ ...l, get: taken[i] }))
+}
+
 /** what a waiting progress card may be pointed at now */
 export function pickTargets(s: Readable & { tiles: Tile[]; players: { points?: number }[] }, p: number): (number | Good)[] {
   const ph = s.phase
@@ -587,8 +614,9 @@ export function pickTargets(s: Readable & { tiles: Tile[]; players: { points?: n
       return [...COMMODITIES]
     case 'good':
       return [...GOODS]
-    case 'number':
-      return [2, 3, 4, 5, 6, 8, 9, 10, 11, 12]
+    case 'die':
+      // (the roll of our choosing: the red die's face, then the yellow one's)
+      return [1, 2, 3, 4, 5, 6]
     case 'token':
       return s.tiles.map((t, i) => ({ t, i })).filter(({ t, i }) => t.number !== null && ![2, 12, 6, 8].includes(t.number) && !ph.data.includes(i)).map(({ i }) => i)
     case 'myCity':
@@ -930,12 +958,12 @@ function enforceProgressLimit(s: GameState) {
   if (Object.keys(owed).length) s.phase = { kind: 'progressDiscard', owed, then: s.phase }
 }
 
-/** a roll (or an augury's chosen number): in the expansion the red die, the yellow one and the event die */
-function rollDice(s: GameState, p: number, forced?: number) {
+/** a roll (or an augury's chosen dice): in the expansion the red die, the yellow one and the event die */
+function rollDice(s: GameState, p: number, forced?: [number, number]) {
   const me = s.players[p]
   const x = s.x
-  const d1 = forced !== undefined ? Math.floor(forced / 2) : 1 + Math.floor(rand(s) * 6)
-  const d2 = forced !== undefined ? forced - Math.floor(forced / 2) : 1 + Math.floor(rand(s) * 6)
+  const d1 = forced ? forced[0] : 1 + Math.floor(rand(s) * 6)
+  const d2 = forced ? forced[1] : 1 + Math.floor(rand(s) * 6)
   s.dice = [d1, d2]
   s.rolls++
   const total = d1 + d2
@@ -1410,6 +1438,20 @@ function step(s: GameState, p: number, a: Action): string | void {
       log(s, `${me.name} trades ${ratio} ${a.give} for 1 ${a.get} with the bank.`, p)
       return
     }
+    case 'bankDeal': {
+      if (ph.kind !== 'main') return 'You cannot trade now.'
+      const lots = bankLots(s, p, a.give, a.get)
+      if (typeof lots === 'string') return lots
+      for (const { give, count, get } of lots) {
+        me.hand[give] -= count
+        s.bank[give] += count
+        me.hand[get]++
+        s.bank[get]--
+        ev(s, { k: 'bank', p, give, count, get })
+        log(s, `${me.name} trades ${count} ${give} for 1 ${get} with the bank.`, p)
+      }
+      return
+    }
     case 'offerTrade': {
       if (ph.kind !== 'main') return 'You cannot trade now.'
       const valid = (h: Hand) => GOODS.every((r) => Number.isInteger(h[r] ?? 0) && (h[r] ?? 0) >= 0) && (s.mode === 'knights' || COMMODITIES.every((c) => !h[c]))
@@ -1480,7 +1522,7 @@ const FIRST_NEED: Partial<Record<Progress, PickNeed>> = {
   envoy: 'road',
   ruse: 'enemyKnight',
   spy: 'player',
-  augury: 'number',
+  augury: 'die',
   mason: 'myCity',
   surveyor: 'token',
   physician: 'mySettlement',
@@ -1760,8 +1802,13 @@ function expansionStep(s: GameState, p: number, a: ExpansionAction): string | vo
           return void done()
         }
         case 'augury':
+          // the red die first (it says who draws at a gate), then the yellow
+          if (ph.step === 0) {
+            s.phase = { ...ph, step: 1, data: [t as number] }
+            return
+          }
           s.phase = { kind: 'roll' }
-          rollDice(s, p, t as number)
+          rollDice(s, p, [ph.data[0], t as number])
           holdForPillage(s)
           return
         case 'mason':

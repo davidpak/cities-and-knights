@@ -1323,6 +1323,15 @@ button.level {
 .die.yellow {
   background: #f0c94a;
 }
+.die.event {
+  display: block;
+  padding: 5px;
+}
+.die.event svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 @keyframes roll-flash {
   0% { opacity: 0; transform: translate(-50%, -50%) scale(0.7); }
   12% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); }
@@ -1772,7 +1781,7 @@ button.level {
 /* a choice in the middle: cards, players or numbers */
 .ch-cards,
 .ch-players,
-.ch-numbers {
+.ch-dice {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -1806,20 +1815,31 @@ button.level {
   font-weight: 800;
   touch-action: manipulation;
 }
-.ch-number {
-  width: 56px;
-  height: 56px;
+.ch-die {
+  padding: 0;
   border: none;
-  border-radius: 50%;
-  background: var(--paper);
-  font: inherit;
-  font-size: 24px;
-  font-weight: 800;
-  color: var(--ink);
-  touch-action: manipulation;
+  border-radius: 12px;
+  background: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform 0.1s;
 }
-.ch-number.red {
-  color: #c0392b;
+.ch-die:hover,
+.ch-die:active {
+  transform: translateY(-6px);
+}
+.ch-dice .die {
+  width: clamp(46px, 13vw, 64px);
+  height: clamp(46px, 13vw, 64px);
+  padding: 8px;
+  border-radius: 12px;
+}
+.ch-dice .die i {
+  width: 11px;
+  height: 11px;
+}
+.ch-dice.set .die {
+  box-shadow: 0 0 0 3px var(--paper);
 }
 
 /* a card of yours being sneaked away: a hand reaching for it, wobbling */

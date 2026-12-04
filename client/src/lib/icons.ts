@@ -76,3 +76,7 @@ export const PROGRESS_ICON: Record<import('../../../shared/rules.ts').Progress, 
 }
 /** the knight's shield, for the defender card and the expansion's lines */
 export const SHIELD = 'M12 2l8 3v6c0 5-3.4 9-8 11c-4.6-2-8-6-8-11V5z'
+
+/** the event die's two pictures: the barbarians' ship, and a gate (drawn in its track's colour) */
+export const SHIP = 'M2 14h20l-3 5H5z M11 3h1.6v10H11z M12.6 4l6 7h-6z M11 5l-5 7h5z'
+export const GATE = 'M5 21V9a7 7 0 0 1 14 0v12h-4v-8a3 3 0 0 0-6 0v8z'

@@ -7,8 +7,11 @@ export function Home() {
   const { connected, serverDown, toast: msg } = useStore()
   const [name, setName] = useState(myName())
   const [code, setCode] = useState(() => new URLSearchParams(location.search).get('room') ?? '')
-  const [bots, setBots] = useState(2)
   const [level, setLevel] = useState<Level>(() => (LEVELS.find((l) => l === localStorage.getItem('tp.level')) ?? 'normal'))
+  // (Master plays on the server, at a table of four: see server/trained.ts)
+  const [bots, setBots] = useState(level === 'master' ? 3 : 2)
+  const pickLevel = (l: Level) => (setLevel(l), localStorage.setItem('tp.level', l), l === 'master' && setBots(3))
+  const pickBots = (n: number) => (setBots(n), n < 3 && level === 'master' && pickLevel('expert'))
   const [knights, setKnights] = useState(() => localStorage.getItem('tp.knights') !== '0')
   const named = name.trim()
   const keep = () => rememberName(named)
@@ -64,7 +67,7 @@ export function Home() {
               <span className="label">Bots</span>
               <div className="seg">
                 {[1, 2, 3].map((n) => (
-                  <button key={n} className={bots === n ? 'on' : ''} onClick={() => setBots(n)}>
+                  <button key={n} className={bots === n ? 'on' : ''} onClick={() => pickBots(n)}>
                     {n}
                   </button>
                 ))}
@@ -74,7 +77,7 @@ export function Home() {
               <span className="label">Level</span>
               <div className="seg">
                 {LEVELS.map((l) => (
-                  <button key={l} className={level === l ? 'on' : ''} onClick={() => (setLevel(l), localStorage.setItem('tp.level', l))}>
+                  <button key={l} className={level === l ? 'on' : ''} disabled={l === 'master' && !connected} onClick={() => pickLevel(l)}>
                     {LEVEL_NAME[l]}
                   </button>
                 ))}
@@ -82,9 +85,17 @@ export function Home() {
             </div>
             <button
               className="go wide"
-              onClick={() => {
+              disabled={level === 'master' && !connected}
+              onClick={async () => {
                 keep()
-                startSolo(named, bots, knights, level)
+                if (level !== 'master') return startSolo(named, bots, knights, level)
+                // Master's network lives on the server: a room of our own, filled and started
+                const r = await room.create(named || 'You')
+                if (!r.ok) return toast(r.error)
+                room.knights(knights)
+                for (let i = 0; i < bots; i++) room.addBot('master')
+                const s = await room.start()
+                if (!s.ok) toast(s.error)
               }}
             >
               Start

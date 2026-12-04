@@ -25,6 +25,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Server, type Socket } from 'socket.io'
 import { BOT_CAST, LEVELS, botAction, brain, type Brain, type Level } from '../shared/bot.ts'
+import { trainedMove, type Mind } from './trained.ts'
 import { OFFER_MS, apply, newGame, viewFor, type Action, type GameState } from '../shared/engine.ts'
 import { closeRecord, startRecord, type GameRecord } from '../shared/record.ts'
 import { MAX_SEATS, NAME_MAX, type Ack, type ClientToServer, type RoomInfo, type Seat, type ServerToClient } from '../shared/protocol.ts'
@@ -38,6 +39,8 @@ type Room = {
   /** which game this is in the room (1, 2, …): timers from an earlier one check it and stand down */
   gen: number
   brains: Record<string, Brain>
+  /** what each Master seat remembers this game (server/trained.ts) */
+  minds?: Record<string, Mind>
   /** the game under way, as it will be kept: every move so far (and whose seat is whose, by id) */
   record?: GameRecord
   recordIds?: string[]
@@ -299,13 +302,16 @@ function brainOf(r: Room, seat: Seat): Brain {
   return b
 }
 
-function botMove(r: Room): { i: number; a: Action } | null {
+/** the next bot move, if any. `dry`: only asking whether there is one (a Master seat remembers nothing from it). */
+function botMove(r: Room, dry = false): { i: number; a: Action } | null {
   const g = r.game!
   for (let i = 0; i < g.players.length; i++) {
     const seat = r.seats.find((s) => s.id === g.players[i].id)
     if (!seat?.bot) continue
     try {
-      const a = botAction(viewFor(g, i), i, Math.random, brainOf(r, seat))
+      const b = brainOf(r, seat)
+      const trained = seat.level === 'master' ? trainedMove(g, i, Math.random, b, ((r.minds ??= {})[seat.id] ??= {}), dry) : undefined
+      const a = trained === undefined ? botAction(viewFor(g, i), i, Math.random, b) : trained
       if (a) return { i, a }
     } catch (e) {
       log(`room ${r.code}: bot ${seat.name} failed`, e)
@@ -317,7 +323,7 @@ function botMove(r: Room): { i: number; a: Action } | null {
 function scheduleBots(r: Room) {
   if (!r.game || r.botTimer || r.game.phase.kind === 'over') return
   // a discard or an answer to an offer can be anyone's; otherwise only the current player moves
-  if (!botMove(r)) return
+  if (!botMove(r, true)) return
   const ph = r.game.phase.kind
   r.botTimer = later(r, (ph === 'setup' ? 500 : ph === 'steal' ? 2500 : 750) * BOT_PACE, () => {
     r.botTimer = undefined
@@ -383,6 +389,7 @@ function toLobby(r: Room) {
   forget(r)
   r.gen++
   r.brains = {}
+  r.minds = {}
   r.seats = r.seats.filter((s) => !s.standIn)
   for (const s of r.seats) s.ready = !!s.bot
   send(r)
@@ -520,6 +527,7 @@ io.on('connection', (raw) => {
     if (!room.seats.every((s) => s.ready || s.id === player)) return reply(ack, { ok: false, error: 'Everyone needs to be ready.' })
     room.gen++
     room.brains = {}
+    room.minds = {}
     const seed = (Math.random() * 2 ** 31) | 0
     room.game = newGame(room.seats.map((s) => ({ id: s.id, name: s.name })), seed, { knights: room.knights })
     room.record = startRecord(room.knights ? 'knights' : 'base', seed, room.seats.map((s) => ({ name: s.name, kind: s.bot ? `${s.level ?? 'normal'}/${s.persona ?? 'steady'}` : 'human' })), 'site')

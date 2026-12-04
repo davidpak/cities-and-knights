@@ -9,6 +9,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react'
 import { CanvasTexture, Group, Quaternion, SRGBColorSpace, Vector3, type BufferGeometry } from 'three'
 import { mat } from '../lib/toy.ts'
 import { PAL } from '../lib/palette.ts'
+import { GATE as GATE_ICON, SHIP } from '../lib/icons.ts'
 import { DIE_FACES, dieGeo, feltGeo, trayGeo } from './geometry.ts'
 import { useRedraw } from './Pieces.tsx'
 import { DICE } from './spec.ts'
@@ -27,8 +28,6 @@ const STYLE: Record<DieStyle, { body: string; pip: string; one: string }> = {
 }
 /** the event die's faces: three ships, then a gate in each track's colour */
 const GATE: Record<number, string> = { 4: '#e2b33c', 5: '#3f6fc0', 6: '#4c9a4f' }
-const SHIP = 'M2 14h20l-3 5H5z M11 3h1.6v10H11z M12.6 4l6 7h-6z M11 5l-5 7h5z'
-const GATE_ICON = 'M5 21V9a7 7 0 0 1 14 0v12h-4v-8a3 3 0 0 0-6 0v8z'
 
 /** all six faces in one picture (three across, two down), so a die is one draw, not six */
 const atlases = new Map<DieStyle, CanvasTexture>()

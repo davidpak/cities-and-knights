@@ -111,7 +111,7 @@ weakest hardware) showed where the time goes, and each fix was kept only if it p
 
 ## Bots
 
-Four levels, picked on the home screen (solo) or per bot in a room (tap its level to change it):
+Five levels, picked on the home screen (solo) or per bot in a room (tap its level to change it):
 
 - **Easy** builds whatever it can afford, trades at random and now and then forgets to build.
 - **Normal** plans: every goal (a city, a settlement and the roads to it, a card, the longest road, a city
@@ -121,6 +121,11 @@ Four levels, picked on the home screen (solo) or per bot in a room (tap its leve
 - **Expert** also counts every card it sees change hands (so it knows who holds what, times its monopolies and asks
   the right player), looks ahead in the opening draft for a second corner that fits its first, and bargains: it asks
   two for one before settling for one for one.
+- **Master** is Expert with a trained network looking over its shoulder (see Training below): the network overrules
+  Expert's move where it sees a clearly better one, and has a say in offers, answers and discards. Against three
+  Experts it wins about 57% of base games and 68% of expansion games. The networks live on the server
+  (`server/trained.ts`, `train/best.net` and `train/kbest.net`), so a solo game against Master is played there, not
+  in the browser; they were taught at tables of four, and at a smaller table Master plays as Expert.
 
 Each bot at the table also has a way of playing: Bramble holds grudges (it remembers who robbed it, puts the robber
 on them, and won't trade with them, even when that costs it), Clover trades all day and pays over the odds, Wren

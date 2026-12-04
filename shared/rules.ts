@@ -160,7 +160,7 @@ export const PROGRESS = {
   rally: { track: 'politics', count: 2, name: 'Rally', text: 'Activate all your knights, free.' },
   feast: { track: 'politics', count: 2, name: 'Feast', text: 'Each player with more points gives you 2 random cards.' },
   // science
-  augury: { track: 'science', count: 2, name: 'Augury', text: 'Before rolling: choose the roll.' },
+  augury: { track: 'science', count: 2, name: 'Augury', text: 'Before rolling: choose both dice.' },
   scaffold: { track: 'science', count: 2, name: 'Scaffold', text: 'This turn, your next city improvement costs 1 commodity less.' },
   mason: { track: 'science', count: 1, name: 'Mason', text: 'Build a city wall, free.' },
   surveyor: { track: 'science', count: 2, name: 'Surveyor', text: 'Swap two number tokens (not 2, 6, 8 or 12).' },

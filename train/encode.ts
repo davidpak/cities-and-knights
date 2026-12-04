@@ -3,7 +3,7 @@
  * sim/src/encode.rs; a test (train/enc-parity.ts) keeps the two identical, number by number. Arithmetic is wrapped
  * in Math.fround so it rounds the same way the Rust f32 code does.
  */
-import { Game, Topo, HEXES, VERTS, EDGES, DESERT, ANY, YIELD, NO, PIPS, COST_ROAD, COST_SETTLEMENT, COST_CITY, COST_CARD, HAND_LIMIT, handSize, victoryPoints, ratios, production, longestRun } from './game.ts'
+import { Game, Topo, HEXES, VERTS, EDGES, NO, PIPS, COST_ROAD, COST_SETTLEMENT, COST_CITY, COST_CARD, HAND_LIMIT, handSize, victoryPoints, ratios, production, longestRun } from './game.ts'
 
 const HEX_F = 8
 const VERT_F = 6 + 8 + 1

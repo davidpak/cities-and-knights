@@ -284,7 +284,8 @@ export function turned(s: GameState, m: Sym): GameState {
 
 /** cards whose outcome hangs on chance or on hands unseen: played by Expert's lights, never rehearsed */
 const BLIND_PLAY = new Set<Progress>(['caravan', 'feast'])
-const BLIND_PICK = new Set<Progress>(['bargain', 'sheriff', 'corner', 'guild'])
+// (the roll of our choosing still throws the event die)
+const BLIND_PICK = new Set<Progress>(['bargain', 'sheriff', 'corner', 'guild', 'augury'])
 
 /** a move whose result the mover can't know beforehand (the dice, a card taken unseen) */
 export function blind(s: GameState, a: Action): boolean {

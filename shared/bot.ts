@@ -33,7 +33,9 @@ import {
 
 type S = GameState | View
 
-export const LEVELS = ['easy', 'normal', 'hard', 'expert'] as const
+/** (master: Expert with a trained network looking over its shoulder, where the server has one: server/trained.ts.
+ *  In here it is Expert.) */
+export const LEVELS = ['easy', 'normal', 'hard', 'expert', 'master'] as const
 export type Level = (typeof LEVELS)[number]
 export const PERSONAS = ['steady', 'merchant', 'builder', 'warlord', 'grudge', 'magpie', 'scholar'] as const
 export type Persona = (typeof PERSONAS)[number]
@@ -42,7 +44,7 @@ export type Memory = { seen: number; grudge: number[]; est: Hand[]; unk: number[
 /** people: the seats played by people (offers that reach them are kept few) */
 export type Brain = { level: Level; persona: Persona; mem?: Memory; people?: number[] }
 
-export const brain = (level: Level = 'normal', persona: Persona = 'steady'): Brain => ({ level, persona })
+export const brain = (level: Level = 'normal', persona: Persona = 'steady'): Brain => ({ level: level === 'master' ? 'expert' : level, persona })
 
 /** the bots at the table: each name has its own way of playing */
 export const BOT_CAST: { name: string; persona: Persona }[] = [
@@ -58,13 +60,14 @@ export const BOT_CAST: { name: string; persona: Persona }[] = [
 export const PERSONA_TAG: Record<Persona, string> = {
   steady: 'Steady', merchant: 'Trader', builder: 'Builder', warlord: 'Warlord', grudge: 'Grudges', magpie: 'Sneaky', scholar: 'Scholar',
 }
-export const LEVEL_NAME: Record<Level, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert' }
+export const LEVEL_NAME: Record<Level, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert', master: 'Master' }
 
 const LV: Record<Level, { noise: number; offers: number; leader: number; count: boolean; hold: boolean; accept: number }> = {
   easy: { noise: 1, offers: 0, leader: 0, count: false, hold: false, accept: 0 },
   normal: { noise: 0.45, offers: 1, leader: 0.3, count: false, hold: false, accept: 0.15 },
   hard: { noise: 0.12, offers: 2, leader: 1, count: false, hold: true, accept: 0.08 },
   expert: { noise: 0, offers: 3, leader: 1.4, count: true, hold: true, accept: 0.05 },
+  master: { noise: 0, offers: 3, leader: 1.4, count: true, hold: true, accept: 0.05 },
 }
 type Traits = { offers: number; accept: number; road: number; settle: number; army: number; cards: number; grudge: number; decay: number; snatch: number; science: number; knights: number; generous: boolean }
 const BASE: Traits = { offers: 0, accept: 0, road: 1, settle: 1, army: 1, cards: 1, grudge: 0.35, decay: 0.9, snatch: 0, science: 1, knights: 1, generous: false }
@@ -1128,9 +1131,9 @@ function playable(s: S, p: number, card: Progress): boolean {
   return pickTargets(probe as never, p).length > 0
 }
 
-const NEED: Partial<Record<Progress, 'hex' | 'good' | 'resource' | 'commodity' | 'player' | 'enemyKnight' | 'road' | 'number' | 'myCity' | 'token' | 'mySettlement'>> = {
+const NEED: Partial<Record<Progress, 'hex' | 'good' | 'resource' | 'commodity' | 'player' | 'enemyKnight' | 'road' | 'die' | 'myCity' | 'token' | 'mySettlement'>> = {
   trader: 'hex', charter: 'good', corner: 'resource', guild: 'commodity', bargain: 'player', turncoat: 'enemyKnight', envoy: 'road',
-  ruse: 'enemyKnight', spy: 'player', augury: 'number', mason: 'myCity', surveyor: 'token', physician: 'mySettlement',
+  ruse: 'enemyKnight', spy: 'player', augury: 'die', mason: 'myCity', surveyor: 'token', physician: 'mySettlement',
 }
 
 // ---------------------------------------------------------------- a card's target: every choice weighed, none left to chance
@@ -1208,22 +1211,52 @@ function madeOn(s: S, i: number, n: number): Hand {
 }
 
 /** the roll that would do us the most good (and them the least) */
-function bestRoll(c: Ctx): { n: number; score: number } {
+function rollScores(c: Ctx): { n: number; score: number }[] {
   const { s, p, hand } = c
   const goal = rank(c)[0]?.cost
-  return [2, 3, 4, 5, 6, 8, 9, 10, 11, 12]
-    .map((n) => {
-      let score = 0
-      s.players.forEach((_, i) => {
-        const y = madeOn(s, i, n)
-        if (i !== p) return void (score -= threat(c, i) * handSize(y))
-        score += OURS * GOODS.reduce((k, g) => k + y[g] * c.w[g], 0)
-        // (and it brings our goal nearer)
-        if (goal) score += OURS * (eta(c, hand, goal) - eta(c, sub(hand, y, 1), goal))
-      })
-      return { n, score }
+  return [2, 3, 4, 5, 6, 8, 9, 10, 11, 12].map((n) => {
+    let score = 0
+    s.players.forEach((_, i) => {
+      const y = madeOn(s, i, n)
+      if (i !== p) return void (score -= threat(c, i) * handSize(y))
+      score += OURS * GOODS.reduce((k, g) => k + y[g] * c.w[g], 0)
+      // (and it brings our goal nearer)
+      if (goal) score += OURS * (eta(c, hand, goal) - eta(c, sub(hand, y, 1), goal))
     })
-    .reduce((a, b) => (b.score > a.score ? b : a))
+    return { n, score }
+  })
+}
+const bestRoll = (c: Ctx) => rollScores(c).reduce((a, b) => (b.score > a.score ? b : a))
+
+/** what a red die showing `d` is worth to us should the event die turn up a gate (one face in six for each track):
+ *  a card for everyone far enough along that track, ours counted for us and theirs against */
+function redWorth(c: Ctx, d: number): number {
+  const levels = c.s.x?.levels
+  if (!levels) return 0
+  let v = 0
+  for (const track of TRACKS)
+    levels.forEach((lv, i) => {
+      if (lv[track] >= 1 && d <= lv[track] + 1) v += (i === c.p ? OURS : -threat(c, i)) / 6
+    })
+  return v
+}
+
+/** the dice of our choosing: the red one (step 0) with the best total it allows, then the yellow that makes it */
+function bestDie(c: Ctx, red?: number): number {
+  const score = new Map(rollScores(c).map((r) => [r.n, r.score]))
+  let top = { d: 1, v: -Infinity }
+  for (let a = 1; a <= 6; a++) {
+    if (red !== undefined) {
+      const v = score.get(red + a) ?? -Infinity
+      if (v > top.v) top = { d: a, v }
+      continue
+    }
+    for (let b = 1; b <= 6; b++) {
+      const v = (score.get(a + b) ?? -Infinity) + redWorth(c, a)
+      if (v > top.v) top = { d: a, v }
+    }
+  }
+  return top.d
 }
 
 /** roughly what a progress card in hand is worth to us now (to keep, or to take) */
@@ -1297,8 +1330,8 @@ function pickMove(c: Ctx): Action {
       // the wall goes round the city that makes the most
       t = best(targets as number[], (v) => pips(s, v) + rnd() * 0.01)
       break
-    case 'number':
-      if (c.b.level !== 'easy') t = bestRoll(c).n
+    case 'die':
+      if (c.b.level !== 'easy') t = bestDie(c, ph.step === 0 ? undefined : (ph.data[0] as number))
       break
     case 'theirCard': {
       // (their cards lie open to us now: the one worth most)

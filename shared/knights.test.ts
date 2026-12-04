@@ -334,3 +334,55 @@ test('the waterworks: a roll that brings you nothing lets you pick a resource', 
   assert.equal(s.players[p].hand.wool, before + 1)
   assert.equal(s.phase.kind, 'main')
 })
+
+test('the roll of our choosing: each die is picked, the red one first', () => {
+  let s = afterSetup()
+  const p = s.current
+  assert.equal(s.phase.kind, 'roll')
+  s.x!.decks.science.splice(s.x!.decks.science.indexOf('augury'), 1)
+  s.players[p].progress = [{ card: 'augury', turn: -1 }]
+  s = must(s, p, { type: 'playProgress', card: 'augury' })
+  assert.deepEqual(s.phase.kind === 'pick' && [s.phase.need, s.phase.step], ['die', 0])
+  assert.equal(apply(s, p, { type: 'pick', target: 7 }).ok, false)
+  s = must(s, p, { type: 'pick', target: 2 })
+  assert.deepEqual(s.phase.kind === 'pick' && [s.phase.step, s.phase.data], [1, [2]])
+  s = must(s, p, { type: 'pick', target: 6 })
+  assert.deepEqual(s.dice, [2, 6])
+  const roll = s.events.filter((e) => e.k === 'roll').pop()
+  assert.ok(roll && roll.k === 'roll' && roll.dice[0] === 2 && roll.dice[1] === 6 && roll.event)
+  assert.notEqual(s.phase.kind, 'pick')
+  invariants(s)
+})
+
+test('the bank, several trades at once: each kind in whole lots at its own rate', () => {
+  let s = afterSetup()
+  const p = s.current
+  s = must(s, p, { type: 'roll' })
+  while (s.phase.kind !== 'main') s = stepBots(s, rng(3))
+  assert.equal(s.current, p)
+  // a hand of our making: 4 wool at a wool port's 2 for 1, 4 grain at 4 for 1, 2 cloth at 4 for 1
+  for (const g of [...RESOURCES, ...COMMODITIES]) {
+    s.bank[g] += s.players[p].hand[g]
+    s.players[p].hand[g] = 0
+  }
+  const hold = { wool: 4, grain: 4, cloth: 2 }
+  for (const [g, n] of Object.entries(hold) as ['wool', number][]) {
+    s.players[p].hand[g] = n
+    s.bank[g] -= n
+  }
+  const mine = Object.entries(s.buildings).find(([, b]) => b.owner === p)![0]
+  const edge = TOPO.vertices[Number(mine)].edges[0]
+  s.harbors = [{ edge, kind: 'wool' }]
+  const no = (give: object, get: object) => assert.equal(apply(s, p, { type: 'bankDeal', give, get }).ok, false)
+  no({ wool: 3 }, { lumber: 1 }) // not whole lots
+  no({ wool: 4 }, { lumber: 1 }) // two lots, one card
+  no({ wool: 4 }, { lumber: 1, wool: 1 }) // the same kind both ways
+  no({ cloth: 2 }, { ore: 1 }) // cloth is 4 for 1 here
+  no({ grain: 8 }, { ore: 2 }) // more than is held
+  const before = s.events.length
+  s = must(s, p, { type: 'bankDeal', give: { wool: 4, grain: 4 }, get: { lumber: 1, brick: 2 } })
+  assert.deepEqual([s.players[p].hand.wool, s.players[p].hand.grain, s.players[p].hand.lumber, s.players[p].hand.brick], [0, 0, 1, 2])
+  const lots = s.events.slice(before).filter((e) => e.k === 'bank')
+  assert.deepEqual(lots.map((e) => e.k === 'bank' && [e.give, e.count, e.get]), [['wool', 2, 'lumber'], ['wool', 2, 'brick'], ['grain', 4, 'brick']])
+  invariants(s)
+})

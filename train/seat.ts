@@ -7,7 +7,7 @@
  *     beat the best move we have now; settled with whoever said yes and is furthest from winning
  */
 import { type Action, type GameState } from '../shared/engine.ts'
-import { botAction, brain } from '../shared/bot.ts'
+import { botAction, brain, type Brain } from '../shared/bot.ts'
 import { apply, glance } from '../shared/engine.ts'
 import { decideV, editable, legalMoves, moveValue, val, TRADES_A_TURN } from './agent.ts'
 import { gameFromState, handSize, victoryPoints, RES, WIN_POINTS } from './game.ts'
@@ -143,8 +143,9 @@ function outValue(net: Net, s: GameState, p: number, turn: number): number {
  *   settle   calling off a swap Expert offered
  *   discard  which cards go to a seven
  * Written `margin:answers:offers:settle:discard`, the later ones left out when unused ("0.01", "0.01:0.004:0.008").
+ * `most`: how many offers of its own it may make in a turn (three, unless said: fewer at a table with people).
  */
-export type Say = { margin: number; answers: number; offers: number; settle: number; discard: number }
+export type Say = { margin: number; answers: number; offers: number; settle: number; discard: number; most?: number }
 export function say(spec: string | number): Say {
   const [margin = 0.01, answers = -1, offers = -1, settle = -1, discard = -1] = String(spec).split(':').filter((x) => x !== '').map(Number)
   return { margin, answers, offers, settle, discard }
@@ -204,9 +205,9 @@ function discard(net: Net, s: GameState, p: number, a: Action & { type: 'discard
  * it looks better than the hand now by more than `by`. A few a turn, never the same one twice; Expert settles it
  * with whoever says yes.
  */
-function swap(net: Net, s: GameState, p: number, m: Memo, by: number): Action | null {
+function swap(net: Net, s: GameState, p: number, m: Memo, by: number, most = OFFERS_A_TURN): Action | null {
   if (m.asked.turn !== s.turn) m.asked = { turn: s.turn, keys: [] }
-  if (m.asked.keys.length >= OFFERS_A_TURN) return null
+  if (m.asked.keys.length >= most) return null
   const g = gameFromState(s)
   const mine = g.players[p].hand
   // (looked at already, with this hand and these offers made: nothing new to find)
@@ -248,16 +249,17 @@ function swap(net: Net, s: GameState, p: number, m: Memo, by: number): Action | 
  * is Expert itself; as the network learns, the margin can come down.
  * Steals and the moment to roll stay Expert's, and so do trading and discards unless `say` gives the network a
  * voice in them. `out.swapped` says whether the network overruled one of Expert's own moves.
+ * `mind`: the Expert whose move it is (its own memory and manner, at a table on the site); rehearsals use a plain one.
  */
-export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, say: Say, out?: { swapped: boolean }): Action | null {
+export function guidedMove(net: Net, s: GameState, p: number, rnd: () => number, m: Memo, say: Say, out?: { swapped: boolean }, mind: Brain = expert): Action | null {
   const { margin } = say
   if (out) out.swapped = false
-  const a = botAction(glance(s, p), p, rnd, expert)
+  const a = botAction(glance(s, p), p, rnd, mind)
   if (say.answers >= 0 && a && (a.type === 'acceptOffer' || a.type === 'declineOffer')) return answer(net, s, p, a, say.answers)
   if (say.settle >= 0 && a?.type === 'confirmTrade') return settle(net, s, p, a, say.settle)
   if (say.discard >= 0 && a?.type === 'discard') return discard(net, s, p, a, m, say.discard)
   if (say.offers >= 0 && a && OWN.has(a.type) && s.phase.kind === 'main' && s.current === p && !s.offers.length && !s.snatch) {
-    const o = swap(net, s, p, m, say.offers)
+    const o = swap(net, s, p, m, say.offers, say.most)
     if (o) return o
   }
   if (!a || !OWN.has(a.type) || s.offers.length || s.current !== p || s.snatch || s.phase.kind === 'roll') return a

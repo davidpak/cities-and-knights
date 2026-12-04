@@ -25,7 +25,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Server, type Socket } from 'socket.io'
 import { BOT_CAST, LEVELS, botAction, brain, type Brain, type Level } from '../shared/bot.ts'
-import { trainedMove, type Mind } from './trained.ts'
+import { trainedMove, trainedReady, type Mind } from './trained.ts'
 import { OFFER_MS, apply, newGame, viewFor, type Action, type GameState } from '../shared/engine.ts'
 import { closeRecord, startRecord, type GameRecord } from '../shared/record.ts'
 import { MAX_SEATS, NAME_MAX, type Ack, type ClientToServer, type RoomInfo, type Seat, type ServerToClient } from '../shared/protocol.ts'
@@ -145,7 +145,7 @@ function keepRecord(r: Room) {
 }
 
 app.get('/health', (_req, res) =>
-  void res.json({ ok: true, rooms: rooms.size, games: [...rooms.values()].filter((r) => r.game).length, online: sockets.size }),
+  void res.json({ ok: true, rooms: rooms.size, games: [...rooms.values()].filter((r) => r.game).length, online: sockets.size, master: trainedReady() }),
 )
 
 const dist = join(here, '..', 'client', 'dist')

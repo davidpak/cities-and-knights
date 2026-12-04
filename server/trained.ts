@@ -31,6 +31,9 @@ function net(mode: keyof typeof FILES): Net | null {
   return nets[mode] ?? null
 }
 
+/** which networks are there to play with (for the server's health line) */
+export const trainedReady = () => ({ base: !!net('base'), knights: !!net('knights') })
+
 /** what a Master seat remembers through a game (plain data: it is saved with the room) */
 export type Mind = { base?: Memo; knights?: KMemo }
 

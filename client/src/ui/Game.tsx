@@ -389,8 +389,9 @@ export function Game({ view }: { view: View }) {
       if (!affordable(view, me, 'card')) return
       act({ type: 'buyCard' })
     },
-    dev: (c: Card) => setZoom({ kind: 'dev', card: c }),
-    progress: (c: Progress) => setZoom({ kind: 'prog', card: c }),
+    // (no card is held up to look at while one of yours is being sneaked: it would cover the hand)
+    dev: (c: Card) => void (beingRobbed || setZoom({ kind: 'dev', card: c })),
+    progress: (c: Progress) => void (beingRobbed || setZoom({ kind: 'prog', card: c })),
     playDev: (c: Card) => {
       if (c === 'knight') act({ type: 'playKnight' })
       else if (c === 'roadBuilding') act({ type: 'playRoadBuilding' })
@@ -414,7 +415,7 @@ export function Game({ view }: { view: View }) {
       if (!can.wall) return
       setBuilding('wall')
     },
-    improve: (t: Track) => setTrackZoom(t),
+    improve: (t: Track) => void (beingRobbed || setTrackZoom(t)),
     supply: (w: Build) => {
       if (building === w) return setBuilding(null)
       if (w === 'knight' || w === 'wall') return
@@ -532,15 +533,16 @@ export function Game({ view }: { view: View }) {
         can={{
           hand: !!hand && (trading || owe > 0 || !!pickFor || beingRobbed),
           snatched: beingRobbed && hand ? GOODS.filter((r) => hand[r] > 0)[view.snatch!.id % Math.max(1, GOODS.filter((r) => hand[r] > 0).length)] ?? null : null,
-          tray: (trading && !!deal) || owe > 0 || !!countering,
-          wants: trading || !!countering,
-          bank: trading || !!countering || !!plenty || monopoly || (!!pickPhase && ['resource', 'commodity', 'good'].includes(pickPhase.need)),
+          // (while a card of yours is being sneaked, only your hand answers: nothing else moves under the finger)
+          tray: !beingRobbed && ((trading && !!deal) || owe > 0 || !!countering),
+          wants: !beingRobbed && (trading || !!countering),
+          bank: !beingRobbed && (trading || !!countering || !!plenty || monopoly || (!!pickPhase && ['resource', 'commodity', 'good'].includes(pickPhase.need))),
           bankGoods,
-          deck: main && !view.x,
+          deck: !beingRobbed && main && !view.x,
           supply: { road: can.road, settlement: can.settlement, city: can.city },
           supplyTap: main,
           dev: Object.fromEntries(devs.map((c) => [c.card, playable(c.card)])),
-          opponents: pickPhase?.need === 'player' ? (targets as number[]) : victims.length ? victims : trading ? layout.seats.map((s) => s.p).filter((p) => view.players[p].handCount > 0) : [],
+          opponents: beingRobbed ? [] : pickPhase?.need === 'player' ? (targets as number[]) : victims.length ? victims : trading ? layout.seats.map((s) => s.p).filter((p) => view.players[p].handCount > 0) : [],
           progress: Object.fromEntries(myProgress.map((c) => [c.card, progressPlayable(c.card)])),
           knight: can.knight,
           wall: can.wall,

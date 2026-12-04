@@ -621,3 +621,17 @@ test('the game keeps its numbers, and shows them only once it is over', () => {
   assert.equal(midway?.stats, undefined, 'hidden while playing')
   assert.ok(viewFor(s, 1).stats, 'shown at the end')
 })
+
+test('who goes first is drawn for each game: every seat leads about as often', () => {
+  for (const knights of [false, true])
+    for (const n of [2, 3, 4]) {
+      const first = Array<number>(n).fill(0)
+      const games = 1200
+      for (let seed = 1; seed <= games; seed++) {
+        const s = newGame(seats(n), seed * 7919, { knights })
+        // (the one at the head of the order places first, and rolls first)
+        first[Number(s.players[s.current].id.slice(1))]++
+      }
+      for (const k of first) assert.ok(Math.abs(k - games / n) < (games / n) * 0.2, `${n} players${knights ? ', the expansion' : ''}: ${first.join(' ')}`)
+    }
+})

@@ -592,6 +592,9 @@ export function TableView(props: TableProps) {
   const inHand = (at: Vector3) => at.x > Math.min(...handXs) - 70 && at.x < Math.max(...handXs) + 70 && Math.abs(at.z - layout.hand[0][1]) < CARD.d
   const onDrop = (t: Thing, at: Vector3) => {
     const pile = t.pile ?? ''
+    // a card of yours is being sneaked: one of your cards picked up and let go anywhere is a catch, like a tap on it
+    // (a hurried tap slides); nothing else on the table does anything meanwhile
+    if (can.snatched) return pile.startsWith('hand:') && can.hand ? on.hand(pile.slice(5) as Good) : undefined
     if (pile.startsWith('hand:')) {
       if (tray && can.hand && Math.abs(at.x - layout.tray[0]) < TRAY.w / 2 && Math.abs(at.z - layout.tray[1]) < TRAY.d / 2) on.hand(pile.slice(5) as Good)
       return
